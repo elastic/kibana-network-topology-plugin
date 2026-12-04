@@ -17,8 +17,9 @@
     "type-check": "../../node_modules/.bin/tsc --noEmit"
   },
   "dependencies": {
-    "@babel/runtime": "8.0.0",
+    "@babel/runtime": "8.1.0",
     "lz-string": "^1.5.0",
+    "@xyflow/react": "12.4.2",
     "d3-force": "^3.0.0",
     "d3-zoom": "^3.0.0",
     "d3-quadtree": "^3.0.1",

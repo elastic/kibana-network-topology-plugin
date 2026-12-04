@@ -5,14 +5,15 @@
  * 2.0.
  */
 
-const path = require('path');
-
-// `@kbn/test`'s preset expects rootDir to be the Kibana repo root (two levels up
-// from `kibana/plugins/<this plugin>`). Derived from __dirname rather than
-// hardcoded so it keeps working whichever directory name the plugin is linked
-// into — see the symlink/worktree options in the README.
+// Follows the standard Kibana plugin layout: the @kbn/test preset expects to run
+// from the Kibana repo root, with `roots` scoping collection to this plugin.
 module.exports = {
   preset: '@kbn/test',
-  rootDir: path.resolve(__dirname, '../..'),
-  roots: [__dirname],
+  rootDir: '../..',
+  roots: ['<rootDir>/plugins/kibana-network-topology-plugin'],
+  coverageDirectory: '<rootDir>/target/kibana-coverage/jest/plugins/kibana-network-topology-plugin',
+  coverageReporters: ['text', 'html'],
+  collectCoverageFrom: [
+    '<rootDir>/plugins/kibana-network-topology-plugin/{common,public,server}/**/*.{ts,tsx}',
+  ],
 };
