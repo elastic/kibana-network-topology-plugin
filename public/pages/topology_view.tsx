@@ -28,9 +28,7 @@ import {
   EuiCallOut,
   EuiFlexGroup,
   EuiFlexItem,
-  EuiIconTip,
   EuiLoadingSpinner,
-  EuiPanel,
   EuiScreenReaderLive,
   EuiScreenReaderOnly,
   EuiSpacer,
@@ -59,8 +57,10 @@ import { DeviceFlyout } from '../components/device_flyout';
 import { DeviceTypeControls } from '../components/device_type_controls';
 import type { InspectTab } from '../components/inspect_flyout';
 import { InspectFlyout } from '../components/inspect_flyout';
-import { SiteControls } from '../components/site_controls';
-import { TopologyMapControls } from '../components/topology_map_controls';
+import { MapFrame } from '../components/map_frame';
+import { MapToolbar } from '../components/map_toolbar';
+import { HeaderActions } from '../hooks/header_actions';
+import { useMapFullscreen } from '../hooks/use_map_fullscreen';
 
 // Defined outside the component so the references are stable across renders —
 // passing inline objects to nodeTypes/edgeTypes would cause React Flow to remount on every render.
@@ -76,12 +76,6 @@ const edgeTypes: EdgeTypes = {
 // compositor-layer pressure. Users can always override via the toolbar switch.
 const UNHEALTHY_ANIMATION_LIMIT = 75;
 
-// React Flow derives its size entirely from its container — `.react-flow` sets no
-// dimensions of its own and every internal layer is absolutely positioned. Nothing
-// in the surrounding EuiPage/EuiPageBody/EuiFlexGroup chain establishes a definite
-// height, so a percentage here would resolve to `auto` and collapse the map to 0px.
-const CANVAS_HEIGHT = 700;
-
 // React Flow's own defaults (0.5 / 2) are far too narrow for this map: `fitView`
 // clamps to minZoom, so a tall tiered graph could not be fitted into the viewport
 // at all. A large site legitimately needs to zoom out well past 0.5.
@@ -95,7 +89,6 @@ const SNAP_GRID: [number, number] = [1, 1];
 interface Props {
   site?: string;
   cidr?: string;
-  onBackToOverview: () => void;
   from: string;
   to: string;
   refreshKey: number;
@@ -104,13 +97,12 @@ interface Props {
 const TopologyViewInner: React.FC<Props> = ({
   site,
   cidr,
-  onBackToOverview,
   from,
   to,
   refreshKey,
 }) => {
   const api = useApi();
-  const { euiTheme, colorMode } = useEuiTheme();
+  const { colorMode } = useEuiTheme();
   const { fitView } = useReactFlow();
   const [graph, setGraph] = useState<TopologyGraph | null>(null);
   const [loading, setLoading] = useState(true);
@@ -163,6 +155,14 @@ const TopologyViewInner: React.FC<Props> = ({
         ? 'Animations were automatically disabled to preserve performance on large graphs with unhealthy elements. Toggle to re-enable.'
         : null
       : null;
+
+  const { managedCount, discoveredCount } = useMemo(() => {
+    const discovered = graph?.nodes.filter((n) => n.managed === false).length ?? 0;
+    return { managedCount: (graph?.nodes.length ?? 0) - discovered, discoveredCount: discovered };
+  }, [graph]);
+
+  // Escape leaves fullscreen only when no flyout is open to claim it first.
+  const { isFullscreen, toggleFullscreen } = useMapFullscreen(!selectedDeviceId && !showInspect);
 
   const containerRef = useRef<HTMLDivElement>(null);
   // Stores positions the operator has manually dragged — survive data refreshes
@@ -301,23 +301,14 @@ const TopologyViewInner: React.FC<Props> = ({
     void fitView();
   }, [nodesInitialized, hiddenTypesKey, fitView]);
 
-  const topLeftToolbarStyles = css`
-    display: flex;
-    flex-direction: row;
-    gap: ${euiTheme.size.s};
-    align-items: flex-start;
-    margin: ${euiTheme.size.s};
-  `;
-
-  // The panel frames the map the same way the legacy canvas was framed, and clips
-  // the React Flow viewport to its rounded corners.
-  const canvasPanelStyles = css`
-    overflow: hidden;
-  `;
-
+  // Fills the MapFrame, which owns the height — see MapFrame.
   const canvasContainerStyles = css`
     width: 100%;
-    height: ${CANVAS_HEIGHT}px;
+    height: 100%;
+  `;
+
+  const toolbarPanelStyles = css`
+    margin: 0;
   `;
 
   if (loading && !graph)
@@ -344,99 +335,102 @@ const TopologyViewInner: React.FC<Props> = ({
 
   return (
     <>
-      <EuiFlexGroup direction="column" gutterSize="s">
-        <EuiFlexGroup alignItems="center" justifyContent="spaceBetween">
-          <SiteControls graph={graph} onBackToOverview={onBackToOverview} site={site} cidr={cidr} />
-          <EuiFlexItem grow={false}>
-            <EuiFlexGroup gutterSize="m" alignItems="center" responsive={false}>
-              <DeviceTypeControls hiddenTypes={hiddenTypes} toggleType={toggleType} />
-              <EuiFlexItem grow={false}>
-                <EuiFlexGroup gutterSize="xs" alignItems="center" responsive={false}>
-                  <EuiFlexItem grow={false}>
+      <HeaderActions>
+        <EuiButtonEmpty size="s" iconType="inspect" onClick={handleInspect}>
+          Inspect
+        </EuiButtonEmpty>
+      </HeaderActions>
+      <MapFrame isFullscreen={isFullscreen}>
+        <div
+          ref={containerRef}
+          data-animations={animationsDisabled ? 'off' : 'on'}
+          data-test-subj="topologyMap"
+          role="group"
+          tabIndex={0}
+          aria-label={`Network topology with ${nodes.length} devices.`}
+          aria-describedby={topologyDescriptionId}
+          css={canvasContainerStyles}
+        >
+          <EuiScreenReaderOnly>
+            <div id={topologyDescriptionId}>
+              Use Tab to move between devices. Use Arrow keys to move to the nearest connected
+              device in that direction. Press Enter or Space to open a device&apos;s details. Press
+              Escape to close. Press plus or minus to zoom, and 0 to fit all devices in view.
+            </div>
+          </EuiScreenReaderOnly>
+          <EuiScreenReaderLive>{screenReaderAnnouncement}</EuiScreenReaderLive>
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            colorMode={colorMode.toLowerCase() as 'light' | 'dark'}
+            onNodesChange={handleNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeClick={handleNodeClick}
+            nodesDraggable
+            selectNodesOnDrag={false}
+            connectionMode={ConnectionMode.Loose}
+            nodesConnectable={false}
+            // Even though nodes are technically focusable in this graph, we want to handle focus state ourselves
+            // rather than relying on React Flow's internal focus management, as it is incompatible with some of our features
+            // such as node tooltips.
+            nodesFocusable={false}
+            edgesFocusable={false}
+            minZoom={MIN_ZOOM}
+            maxZoom={MAX_ZOOM}
+            // Skip rendering elements outside the viewport. Topologies routinely run to
+            // hundreds of devices, and unlike the canvas renderer every element here is
+            // real DOM, so culling is what keeps large graphs interactive.
+            onlyRenderVisibleElements
+            // Snap to whole pixels — sub-pixel node positions blur the device labels.
+            snapToGrid
+            snapGrid={SNAP_GRID}
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background />
+            <Panel position="top-left" css={toolbarPanelStyles}>
+              <MapToolbar
+                onResetLayout={handleResetLayout}
+                isFullscreen={isFullscreen}
+                onToggleFullscreen={toggleFullscreen}
+                legend={
+                  <>
+                    <EuiText size="s" color="subdued">
+                      {managedCount} devices
+                      {discoveredCount > 0 && ` · ${discoveredCount} discovered`}
+                      {' · '}
+                      {graph.links.length} links
+                    </EuiText>
+                    <EuiSpacer size="s" />
+                    <EuiText size="xs">Click a device type to show or hide it.</EuiText>
+                    <EuiSpacer size="xs" />
+                    <DeviceTypeControls hiddenTypes={hiddenTypes} toggleType={toggleType} />
+                  </>
+                }
+                settings={
+                  <>
                     <EuiSwitch
                       compressed
                       label="Disable animations"
                       checked={animationsDisabled}
                       onChange={(e) => setAnimationsUserPref(e.target.checked)}
                     />
-                  </EuiFlexItem>
-                  {animationTip ? (
-                    <EuiFlexItem grow={false}>
-                      <EuiIconTip
-                        type="question"
-                        color="subdued"
-                        content={animationTip}
-                        aria-label="Why animations are disabled by default"
-                      />
-                    </EuiFlexItem>
-                  ) : null}
-                </EuiFlexGroup>
-              </EuiFlexItem>
-              <EuiFlexItem grow={false}>
-                <EuiButtonEmpty size="s" iconType="inspect" onClick={handleInspect}>
-                  Inspect
-                </EuiButtonEmpty>
-              </EuiFlexItem>
-            </EuiFlexGroup>
-          </EuiFlexItem>
-        </EuiFlexGroup>
-        <EuiPanel hasBorder hasShadow={false} paddingSize="none" css={canvasPanelStyles}>
-          <div
-            ref={containerRef}
-            data-animations={animationsDisabled ? 'off' : 'on'}
-            data-test-subj="topologyMap"
-            role="group"
-            tabIndex={0}
-            aria-label={`Network topology with ${nodes.length} devices.`}
-            aria-describedby={topologyDescriptionId}
-            css={canvasContainerStyles}
-          >
-            <EuiScreenReaderOnly>
-              <div id={topologyDescriptionId}>
-                Use Tab to move between devices. Use Arrow keys to move to the nearest connected
-                device in that direction. Press Enter or Space to open a device&apos;s details.
-                Press Escape to close. Press plus or minus to zoom, and 0 to fit all devices in
-                view.
-              </div>
-            </EuiScreenReaderOnly>
-            <EuiScreenReaderLive>{screenReaderAnnouncement}</EuiScreenReaderLive>
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              colorMode={colorMode.toLowerCase() as 'light' | 'dark'}
-              onNodesChange={handleNodesChange}
-              onEdgesChange={onEdgesChange}
-              onNodeClick={handleNodeClick}
-              nodesDraggable
-              selectNodesOnDrag={false}
-              connectionMode={ConnectionMode.Loose}
-              nodesConnectable={false}
-              // Even though nodes are technically focusable in this graph, we want to handle focus state ourselves
-              // rather than relying on React Flow's internal focus management, as it is incompatible with some of our features
-              // such as node tooltips.
-              nodesFocusable={false}
-              edgesFocusable={false}
-              minZoom={MIN_ZOOM}
-              maxZoom={MAX_ZOOM}
-              // Skip rendering elements outside the viewport. Topologies routinely run to
-              // hundreds of devices, and unlike the canvas renderer every element here is
-              // real DOM, so culling is what keeps large graphs interactive.
-              onlyRenderVisibleElements
-              // Snap to whole pixels — sub-pixel node positions blur the device labels.
-              snapToGrid
-              snapGrid={SNAP_GRID}
-              proOptions={{ hideAttribution: true }}
-            >
-              <Background />
-              <Panel position="top-left" css={topLeftToolbarStyles}>
-                <TopologyMapControls onResetLayout={handleResetLayout} />
-              </Panel>
-            </ReactFlow>
-          </div>
-        </EuiPanel>
-      </EuiFlexGroup>
+                    {animationTip ? (
+                      <>
+                        <EuiSpacer size="xs" />
+                        <EuiText size="xs" color="subdued">
+                          {animationTip}
+                        </EuiText>
+                      </>
+                    ) : null}
+                  </>
+                }
+              />
+            </Panel>
+          </ReactFlow>
+        </div>
+      </MapFrame>
       {selectedDeviceId && (
         <DeviceFlyout deviceId={selectedDeviceId} from={from} to={to} onClose={handleCloseFlyout} />
       )}

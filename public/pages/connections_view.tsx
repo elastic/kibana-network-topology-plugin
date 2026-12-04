@@ -32,10 +32,8 @@ import {
   EuiFieldNumber,
   EuiFlexGroup,
   EuiFlexItem,
-  EuiFormRow,
   EuiIconTip,
   EuiLoadingSpinner,
-  EuiPanel,
   EuiScreenReaderLive,
   EuiScreenReaderOnly,
   EuiSelect,
@@ -66,8 +64,12 @@ import {
 import { ConnectionNodeFlyout } from '../components/connection_node_flyout';
 import { ConnectionReactFlowEdge } from '../components/connection_react_flow_edge';
 import { ConnectionReactFlowNode } from '../components/connection_react_flow_node';
-import { TopologyMapControls } from '../components/topology_map_controls';
+import { MapFrame } from '../components/map_frame';
+import { MapToolbar } from '../components/map_toolbar';
+import { HeaderActions } from '../hooks/header_actions';
 import { HighlightedNodeProvider } from '../hooks/use_highlighted_node';
+import { useDismissedNotices } from '../hooks/use_dismissed_notices';
+import { useMapFullscreen } from '../hooks/use_map_fullscreen';
 import { useKeyboardNavigation } from '../hooks/use_keyboard_navigation';
 import type { ConnectionEdgeData, ConnectionNodeData } from '../utils/connections_to_react_flow';
 import { connectionsToReactFlow } from '../utils/connections_to_react_flow';
@@ -88,9 +90,6 @@ const MAX_RENDER_LINKS = 1000;
 // Field and size controls fetch as you change them; this collapses keystrokes
 // into a single request.
 const FETCH_DEBOUNCE_MS = 300;
-// React Flow sizes itself from its container, and nothing in the surrounding page
-// chain establishes a definite height — see the same constant in topology_view.
-const CANVAS_HEIGHT = 700;
 // Same zoom range as the topology map; fitView clamps to minZoom.
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4;
@@ -462,13 +461,21 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     containerRef,
   });
 
+  // Fills the MapFrame, which owns the height — see MapFrame.
   const canvasContainerStyles = css`
     width: 100%;
-    height: ${CANVAS_HEIGHT}px;
+    height: 100%;
   `;
   const toolbarStyles = css`
+    margin: 0;
+  `;
+  const overlayStyles = css`
     margin: 8px;
   `;
+
+  // Escape leaves fullscreen only when no flyout is open to claim it first.
+  const { isFullscreen, toggleFullscreen } = useMapFullscreen(!selectedNodeId && !showInspect);
+  const { isDismissed, dismiss } = useDismissedNotices();
 
   const dataViewPickerProps = {
     trigger: {
@@ -486,8 +493,47 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     [graph, groupField]
   );
 
+  // Notices about the data on screen. Shown as dismissible banners until the operator
+  // closes them (remembered across visits); after that they live in the toolbar's
+  // notices popover, so the information is still one click away.
+  const notices = useMemo(() => {
+    const list: Array<{ id: string; color: 'warning' | 'primary'; title: string; body: string }> =
+      [];
+    if (displayed?.graph.truncated) {
+      list.push({
+        id: 'connections-truncated',
+        color: 'warning',
+        title: `Showing the top ${Math.min(
+          maxSources,
+          CONNECTIONS_LIMITS.maxSources
+        )} sources and ${Math.min(maxDstPerSource, CONNECTIONS_LIMITS.maxDstPerSource)} peers each`,
+        body: 'More pairs matched than were returned. Raise the limits, narrow the time range, or add a filter to see the rest.',
+      });
+    }
+    if (displayed?.capped) {
+      list.push({
+        id: 'connections-capped',
+        color: 'primary',
+        title: `Rendering the busiest ${MAX_RENDER_LINKS.toLocaleString()} connections`,
+        body: 'The response was larger than the map can render at once. Lower the limits for a full view.',
+      });
+    }
+    return list;
+  }, [displayed, maxSources, maxDstPerSource]);
+  const bannerNotices = notices.filter((n) => !isDismissed(n.id));
+  const dismissedNotices = notices.filter((n) => isDismissed(n.id));
+
+  const hasGraph = !!displayed && displayed.graph.nodes.length > 0;
+
   return (
     <div style={{ alignSelf: 'flex-start', width: '100%' }}>
+      {/* In the page header, not the view, so Inspect stays available when there is no data. */}
+      <HeaderActions>
+        <EuiButtonEmpty size="s" iconType="inspect" onClick={handleInspect}>
+          Inspect
+        </EuiButtonEmpty>
+      </HeaderActions>
+
       <SearchBar
         appName="networkTopology"
         useDefaultBehaviors={false}
@@ -497,7 +543,9 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         showDatePicker={false}
         showFilterBar={true}
         showQueryInput={true}
-        showSubmitButton={true}
+        // The page header's date picker already refreshes; a second button would be
+        // a duplicate. Enter in the query bar still submits.
+        showSubmitButton={false}
         displayStyle="inPage"
         placeholder="Filter events… (e.g. network.transport:tcp)"
         dataViewPickerComponentProps={dataViewPickerProps}
@@ -513,61 +561,60 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         onFiltersUpdated={setFilters}
       />
 
-      <EuiSpacer size="m" />
+      <EuiSpacer size="s" />
 
-      <EuiFlexGroup gutterSize="m" alignItems="flexEnd" wrap>
-        <EuiFlexItem grow={false} style={{ minWidth: 220 }}>
-          <EuiFormRow label="Field pair" display="rowCompressed">
-            <EuiSelect
-              compressed
-              value={presetValue}
-              onChange={(e) => onPresetChange(e.target.value)}
-              options={[
-                ...CONNECTION_FIELD_PRESETS.map((p, i) => ({ value: String(i), text: p.label })),
-                { value: CUSTOM_PRESET, text: 'Custom' },
-              ]}
-              aria-label="Field pair preset"
-            />
-          </EuiFormRow>
+      {/* Labels sit in each control's prepend rather than above it, so the whole strip
+          packs into as few rows as the window width allows. */}
+      <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false} wrap>
+        <EuiFlexItem grow={false} style={{ width: 400 }}>
+          <EuiSelect
+            compressed
+            prepend="Field pair"
+            value={presetValue}
+            onChange={(e) => onPresetChange(e.target.value)}
+            options={[
+              ...CONNECTION_FIELD_PRESETS.map((p, i) => ({ value: String(i), text: p.label })),
+              { value: CUSTOM_PRESET, text: 'Custom' },
+            ]}
+            aria-label="Field pair preset"
+          />
         </EuiFlexItem>
 
-        <EuiFlexItem grow={false} style={{ minWidth: 220 }}>
-          <EuiFormRow label="From field" display="rowCompressed">
-            <EuiComboBox
-              compressed
-              singleSelection={{ asPlainText: true }}
-              isClearable={false}
-              options={fieldOptions}
-              selectedOptions={srcField ? [{ label: srcField }] : []}
-              onChange={(opts) => setSrcField(opts[0]?.label ?? '')}
-              onCreateOption={(value) => setSrcField(value.trim())}
-              placeholder="source.ip"
-              aria-label="Source field"
-            />
-          </EuiFormRow>
+        <EuiFlexItem grow={false} style={{ width: 260 }}>
+          <EuiComboBox
+            compressed
+            prepend="From"
+            singleSelection={{ asPlainText: true }}
+            isClearable={false}
+            options={fieldOptions}
+            selectedOptions={srcField ? [{ label: srcField }] : []}
+            onChange={(opts) => setSrcField(opts[0]?.label ?? '')}
+            onCreateOption={(value) => setSrcField(value.trim())}
+            placeholder="source.ip"
+            aria-label="Source field"
+          />
         </EuiFlexItem>
 
-        <EuiFlexItem grow={false} style={{ minWidth: 220 }}>
-          <EuiFormRow label="To field" display="rowCompressed">
-            <EuiComboBox
-              compressed
-              singleSelection={{ asPlainText: true }}
-              isClearable={false}
-              options={fieldOptions}
-              selectedOptions={dstField ? [{ label: dstField }] : []}
-              onChange={(opts) => setDstField(opts[0]?.label ?? '')}
-              onCreateOption={(value) => setDstField(value.trim())}
-              placeholder="destination.ip"
-              aria-label="Destination field"
-            />
-          </EuiFormRow>
+        <EuiFlexItem grow={false} style={{ width: 260 }}>
+          <EuiComboBox
+            compressed
+            prepend="To"
+            singleSelection={{ asPlainText: true }}
+            isClearable={false}
+            options={fieldOptions}
+            selectedOptions={dstField ? [{ label: dstField }] : []}
+            onChange={(opts) => setDstField(opts[0]?.label ?? '')}
+            onCreateOption={(value) => setDstField(value.trim())}
+            placeholder="destination.ip"
+            aria-label="Destination field"
+          />
         </EuiFlexItem>
 
-        <EuiFlexItem grow={false} style={{ width: 130 }}>
-          <EuiFormRow
-            label="Top sources"
-            display="rowCompressed"
-            labelAppend={
+        <EuiFlexItem grow={false} style={{ width: 200 }}>
+          <EuiFieldNumber
+            compressed
+            prepend="Top sources"
+            append={
               <EuiIconTip
                 type="questionInCircle"
                 color="subdued"
@@ -575,22 +622,19 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
                 aria-label="About top sources"
               />
             }
-          >
-            <EuiFieldNumber
-              compressed
-              min={1}
-              max={CONNECTIONS_LIMITS.maxSources}
-              value={maxSources}
-              onChange={(e) => setMaxSources(Number(e.target.value))}
-            />
-          </EuiFormRow>
+            min={1}
+            max={CONNECTIONS_LIMITS.maxSources}
+            value={maxSources}
+            onChange={(e) => setMaxSources(Number(e.target.value))}
+            aria-label="Top sources"
+          />
         </EuiFlexItem>
 
-        <EuiFlexItem grow={false} style={{ width: 130 }}>
-          <EuiFormRow
-            label="Peers each"
-            display="rowCompressed"
-            labelAppend={
+        <EuiFlexItem grow={false} style={{ width: 190 }}>
+          <EuiFieldNumber
+            compressed
+            prepend="Peers each"
+            append={
               <EuiIconTip
                 type="questionInCircle"
                 color="subdued"
@@ -598,33 +642,30 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
                 aria-label="About peers per source"
               />
             }
-          >
-            <EuiFieldNumber
-              compressed
-              min={1}
-              max={CONNECTIONS_LIMITS.maxDstPerSource}
-              value={maxDstPerSource}
-              onChange={(e) => setMaxDstPerSource(Number(e.target.value))}
-            />
-          </EuiFormRow>
+            min={1}
+            max={CONNECTIONS_LIMITS.maxDstPerSource}
+            value={maxDstPerSource}
+            onChange={(e) => setMaxDstPerSource(Number(e.target.value))}
+            aria-label="Peers per source"
+          />
         </EuiFlexItem>
 
-        <EuiFlexItem grow={false} style={{ width: 130 }}>
-          <EuiFormRow label="Min sessions" display="rowCompressed">
-            <EuiFieldNumber
-              compressed
-              min={1}
-              value={minSessions}
-              onChange={(e) => setMinSessions(Number(e.target.value))}
-            />
-          </EuiFormRow>
+        <EuiFlexItem grow={false} style={{ width: 190 }}>
+          <EuiFieldNumber
+            compressed
+            prepend="Min sessions"
+            min={1}
+            value={minSessions}
+            onChange={(e) => setMinSessions(Number(e.target.value))}
+            aria-label="Minimum sessions"
+          />
         </EuiFlexItem>
 
-        <EuiFlexItem grow={false} style={{ minWidth: 220 }}>
-          <EuiFormRow
-            label="Group by"
-            display="rowCompressed"
-            labelAppend={
+        <EuiFlexItem grow={false} style={{ width: 300 }}>
+          <EuiComboBox
+            compressed
+            prepend="Group by"
+            append={
               <EuiIconTip
                 type="questionInCircle"
                 color="subdued"
@@ -632,27 +673,23 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
                 aria-label="About group by"
               />
             }
-          >
-            <EuiComboBox
-              compressed
-              singleSelection={{ asPlainText: true }}
-              isClearable={true}
-              options={fieldOptions}
-              selectedOptions={groupField ? [{ label: groupField }] : []}
-              onChange={(opts) => setGroupField(opts[0]?.label ?? '')}
-              onCreateOption={(value) => setGroupField(value.trim())}
-              placeholder="None (optional)"
-              aria-label="Group by field"
-            />
-          </EuiFormRow>
+            singleSelection={{ asPlainText: true }}
+            isClearable={true}
+            options={fieldOptions}
+            selectedOptions={groupField ? [{ label: groupField }] : []}
+            onChange={(opts) => setGroupField(opts[0]?.label ?? '')}
+            onCreateOption={(value) => setGroupField(value.trim())}
+            placeholder="None (optional)"
+            aria-label="Group by field"
+          />
         </EuiFlexItem>
 
         {groupField && (
-          <EuiFlexItem grow={false} style={{ width: 130 }}>
-            <EuiFormRow
-              label="Max groups"
-              display="rowCompressed"
-              labelAppend={
+          <EuiFlexItem grow={false} style={{ width: 200 }}>
+            <EuiFieldNumber
+              compressed
+              prepend="Max groups"
+              append={
                 <EuiIconTip
                   type="questionInCircle"
                   color="subdued"
@@ -660,19 +697,16 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
                   aria-label="About max groups"
                 />
               }
-            >
-              <EuiFieldNumber
-                compressed
-                min={1}
-                value={maxGroups}
-                onChange={(e) => setMaxGroups(Number(e.target.value))}
-              />
-            </EuiFormRow>
+              min={1}
+              value={maxGroups}
+              onChange={(e) => setMaxGroups(Number(e.target.value))}
+              aria-label="Maximum groups"
+            />
           </EuiFlexItem>
         )}
       </EuiFlexGroup>
 
-      <EuiSpacer size="m" />
+      <EuiSpacer size="s" />
 
       {groupField && maxGroups * maxSources * maxDstPerSource > 10_000 && (
         <>
@@ -687,7 +721,7 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
               Lower the limits or narrow the time range before fetching.
             </p>
           </EuiCallOut>
-          <EuiSpacer size="m" />
+          <EuiSpacer size="s" />
         </>
       )}
 
@@ -696,44 +730,24 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
           <EuiCallOut title="Could not build the connections graph" color="danger">
             <p>{error}</p>
           </EuiCallOut>
-          <EuiSpacer size="m" />
+          <EuiSpacer size="s" />
         </>
       )}
 
-      {displayed?.graph.truncated && (
-        <>
+      {bannerNotices.map((notice) => (
+        <React.Fragment key={notice.id}>
           <EuiCallOut
-            title={`Showing the top ${Math.min(
-              maxSources,
-              CONNECTIONS_LIMITS.maxSources
-            )} sources and ${Math.min(
-              maxDstPerSource,
-              CONNECTIONS_LIMITS.maxDstPerSource
-            )} peers each`}
-            color="warning"
+            title={notice.title}
+            color={notice.color}
             size="s"
+            onDismiss={() => dismiss(notice.id)}
+            data-test-subj={`connectionsNotice-${notice.id}`}
           >
-            <p>
-              More pairs matched than were returned. Raise the limits, narrow the time range, or add
-              a filter to see the rest.
-            </p>
+            <p>{notice.body}</p>
           </EuiCallOut>
-          <EuiSpacer size="m" />
-        </>
-      )}
-
-      {displayed?.capped && (
-        <>
-          <EuiCallOut
-            title={`Rendering the busiest ${MAX_RENDER_LINKS.toLocaleString()} connections`}
-            color="primary"
-            size="s"
-          >
-            <p>The response was larger than the map can render at once. Lower the limits for a full view.</p>
-          </EuiCallOut>
-          <EuiSpacer size="m" />
-        </>
-      )}
+          <EuiSpacer size="s" />
+        </React.Fragment>
+      ))}
 
       {loading && !displayed && (
         <EuiFlexGroup justifyContent="center" style={{ minHeight: 400 }}>
@@ -761,146 +775,167 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         />
       )}
 
-      {displayed && displayed.graph.nodes.length > 0 && (
-        <>
-          <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false} wrap>
-            <EuiFlexItem grow={false}>
-              <EuiText size="s" color="subdued">
-                {formatCount(displayed.graph.nodes.length)} nodes ·{' '}
-                {formatCount(displayed.graph.links.length)} connections · {displayed.graph.took}ms
-              </EuiText>
-            </EuiFlexItem>
-            {loading && (
-              // Refetches keep the current graph on screen, so this is the only
-              // signal that a control change is in flight.
-              <EuiFlexItem grow={false}>
-                <EuiLoadingSpinner size="s" />
-              </EuiFlexItem>
-            )}
-            {focusNodeId && (
-              <EuiFlexItem grow={false}>
-                <EuiBadge
-                  color="accent"
-                  iconType="cross"
-                  iconSide="right"
-                  iconOnClick={() => setFocusNodeId(null)}
-                  iconOnClickAriaLabel="Clear focus"
-                >
-                  Focused: {focusNodeId}
-                </EuiBadge>
-              </EuiFlexItem>
-            )}
-            {hiddenNodes.size > 0 && (
-              <EuiFlexItem grow={false}>
-                <EuiBadge
-                  color="default"
-                  iconType="cross"
-                  iconSide="right"
-                  iconOnClick={() => setHiddenNodes(new Set())}
-                  iconOnClickAriaLabel="Show hidden nodes"
-                >
-                  {hiddenNodes.size} hidden
-                </EuiBadge>
-              </EuiFlexItem>
-            )}
-            <EuiFlexItem />
-            <EuiFlexItem grow={false}>
-              <EuiFlexGroup gutterSize="xs" alignItems="center" responsive={false}>
-                {groupColorMap.size > 0
-                  ? // Group-coloured legend: one badge per group value + destination
-                    [...groupColorMap.entries()].map(([g, color]) => (
-                      <EuiFlexItem grow={false} key={g}>
-                        <EuiBadge color={color}>{g}</EuiBadge>
-                      </EuiFlexItem>
-                    )).concat(
-                      <EuiFlexItem grow={false} key="destination">
-                        <EuiBadge color={CONNECTION_ROLE_COLORS.destination}>destination</EuiBadge>
-                      </EuiFlexItem>
-                    )
-                  : // Standard role legend
-                    (['source', 'both', 'destination'] as const).map((role) => (
-                      <EuiFlexItem grow={false} key={role}>
-                        <EuiBadge color={CONNECTION_ROLE_COLORS[role]}>{role}</EuiBadge>
-                      </EuiFlexItem>
-                    ))}
-              </EuiFlexGroup>
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiSwitch
-                compressed
-                label="Show labels"
-                checked={showLabels}
-                onChange={(e) => setShowLabels(e.target.checked)}
-              />
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiButtonEmpty size="s" iconType="inspect" onClick={handleInspect}>
-                Inspect
-              </EuiButtonEmpty>
-            </EuiFlexItem>
-          </EuiFlexGroup>
-
-          <EuiSpacer size="m" />
-
-          <EuiPanel hasBorder hasShadow={false} paddingSize="none" style={{ overflow: 'hidden' }}>
-            <div
-              ref={containerRef}
-              data-labels={showLabels ? 'on' : 'off'}
-              data-test-subj="connectionsMap"
-              role="group"
-              tabIndex={0}
-              aria-label={`Connections graph with ${nodes.length} nodes.`}
-              aria-describedby={mapDescriptionId}
-              css={canvasContainerStyles}
+      {displayed && hasGraph && (
+        <MapFrame isFullscreen={isFullscreen}>
+          <div
+            ref={containerRef}
+            data-labels={showLabels ? 'on' : 'off'}
+            data-test-subj="connectionsMap"
+            role="group"
+            tabIndex={0}
+            aria-label={`Connections graph with ${nodes.length} nodes.`}
+            aria-describedby={mapDescriptionId}
+            css={canvasContainerStyles}
+          >
+            <EuiScreenReaderOnly>
+              <div id={mapDescriptionId}>
+                Use Tab to move between nodes. Use Arrow keys to move to the nearest connected node
+                in that direction. Press Enter or Space to open a node&apos;s details. Press Escape
+                to close. Press plus or minus to zoom, and 0 to fit all nodes in view.
+              </div>
+            </EuiScreenReaderOnly>
+            <EuiScreenReaderLive>{screenReaderAnnouncement}</EuiScreenReaderLive>
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              colorMode={colorMode.toLowerCase() as 'light' | 'dark'}
+              onNodesChange={handleNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodeClick={handleNodeClick}
+              onDoubleClick={(e) => {
+                // Double-click on empty canvas clears selection and focus.
+                if (e.target instanceof Element && e.target.classList.contains('react-flow__pane'))
+                  handleBackgroundReset();
+              }}
+              zoomOnDoubleClick={false}
+              nodesDraggable
+              selectNodesOnDrag={false}
+              connectionMode={ConnectionMode.Loose}
+              nodesConnectable={false}
+              // Focus is handled by the node component itself, as in the topology map.
+              nodesFocusable={false}
+              edgesFocusable={false}
+              minZoom={MIN_ZOOM}
+              maxZoom={MAX_ZOOM}
+              // Skip rendering elements outside the viewport — every element is DOM.
+              onlyRenderVisibleElements
+              // Whole-pixel positions keep node labels crisp.
+              snapToGrid
+              snapGrid={SNAP_GRID}
+              proOptions={{ hideAttribution: true }}
             >
-              <EuiScreenReaderOnly>
-                <div id={mapDescriptionId}>
-                  Use Tab to move between nodes. Use Arrow keys to move to the nearest connected node
-                  in that direction. Press Enter or Space to open a node&apos;s details. Press Escape
-                  to close. Press plus or minus to zoom, and 0 to fit all nodes in view.
-                </div>
-              </EuiScreenReaderOnly>
-              <EuiScreenReaderLive>{screenReaderAnnouncement}</EuiScreenReaderLive>
-              <ReactFlow
-                nodes={nodes}
-                edges={edges}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                colorMode={colorMode.toLowerCase() as 'light' | 'dark'}
-                onNodesChange={handleNodesChange}
-                onEdgesChange={onEdgesChange}
-                onNodeClick={handleNodeClick}
-                onDoubleClick={(e) => {
-                  // Double-click on empty canvas clears selection and focus.
-                  if (e.target instanceof Element && e.target.classList.contains('react-flow__pane'))
-                    handleBackgroundReset();
-                }}
-                zoomOnDoubleClick={false}
-                nodesDraggable
-                selectNodesOnDrag={false}
-                connectionMode={ConnectionMode.Loose}
-                nodesConnectable={false}
-                // Focus is handled by the node component itself, as in the topology map.
-                nodesFocusable={false}
-                edgesFocusable={false}
-                minZoom={MIN_ZOOM}
-                maxZoom={MAX_ZOOM}
-                // Skip rendering elements outside the viewport — every element is DOM.
-                onlyRenderVisibleElements
-                // Whole-pixel positions keep node labels crisp.
-                snapToGrid
-                snapGrid={SNAP_GRID}
-                proOptions={{ hideAttribution: true }}
-              >
-                <Background />
-                <Panel position="top-left" css={toolbarStyles}>
-                  <TopologyMapControls onResetLayout={handleResetLayout} />
+              <Background />
+              <Panel position="top-left" css={toolbarStyles}>
+                <MapToolbar
+                  onResetLayout={handleResetLayout}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleFullscreen}
+                  legend={
+                    <>
+                      <EuiText size="s" color="subdued">
+                        {formatCount(displayed.graph.nodes.length)} nodes ·{' '}
+                        {formatCount(displayed.graph.links.length)} connections ·{' '}
+                        {displayed.graph.took}ms
+                      </EuiText>
+                      <EuiSpacer size="s" />
+                      <EuiFlexGroup gutterSize="xs" alignItems="center" responsive={false} wrap>
+                        {groupColorMap.size > 0
+                          ? // Group-coloured legend: one badge per group value + destination
+                            [...groupColorMap.entries()]
+                              .map(([g, color]) => (
+                                <EuiFlexItem grow={false} key={g}>
+                                  <EuiBadge color={color}>{g}</EuiBadge>
+                                </EuiFlexItem>
+                              ))
+                              .concat(
+                                <EuiFlexItem grow={false} key="destination">
+                                  <EuiBadge color={CONNECTION_ROLE_COLORS.destination}>
+                                    destination
+                                  </EuiBadge>
+                                </EuiFlexItem>
+                              )
+                          : // Standard role legend
+                            (['source', 'both', 'destination'] as const).map((role) => (
+                              <EuiFlexItem grow={false} key={role}>
+                                <EuiBadge color={CONNECTION_ROLE_COLORS[role]}>{role}</EuiBadge>
+                              </EuiFlexItem>
+                            ))}
+                      </EuiFlexGroup>
+                      <EuiSpacer size="s" />
+                      <EuiText size="xs" color="subdued">
+                        Circle size and line width scale with session count.
+                      </EuiText>
+                    </>
+                  }
+                  settings={
+                    <EuiSwitch
+                      compressed
+                      label="Show labels"
+                      checked={showLabels}
+                      onChange={(e) => setShowLabels(e.target.checked)}
+                    />
+                  }
+                  notices={
+                    dismissedNotices.length > 0 ? (
+                      <EuiFlexGroup direction="column" gutterSize="s">
+                        {dismissedNotices.map((notice) => (
+                          <EuiFlexItem key={notice.id}>
+                            <EuiText size="s">
+                              <strong>{notice.title}</strong>
+                              <p>{notice.body}</p>
+                            </EuiText>
+                          </EuiFlexItem>
+                        ))}
+                      </EuiFlexGroup>
+                    ) : undefined
+                  }
+                />
+              </Panel>
+              {(loading || focusNodeId || hiddenNodes.size > 0) && (
+                // State of the view, kept on the map so it costs no height above it.
+                <Panel position="top-center" css={overlayStyles}>
+                  <EuiFlexGroup alignItems="center" gutterSize="s" responsive={false}>
+                    {loading && (
+                      // Refetches keep the current graph on screen, so this is the only
+                      // signal that a control change is in flight.
+                      <EuiFlexItem grow={false}>
+                        <EuiLoadingSpinner size="s" />
+                      </EuiFlexItem>
+                    )}
+                    {focusNodeId && (
+                      <EuiFlexItem grow={false}>
+                        <EuiBadge
+                          color="accent"
+                          iconType="cross"
+                          iconSide="right"
+                          iconOnClick={() => setFocusNodeId(null)}
+                          iconOnClickAriaLabel="Clear focus"
+                        >
+                          Focused: {focusNodeId}
+                        </EuiBadge>
+                      </EuiFlexItem>
+                    )}
+                    {hiddenNodes.size > 0 && (
+                      <EuiFlexItem grow={false}>
+                        <EuiBadge
+                          color="default"
+                          iconType="cross"
+                          iconSide="right"
+                          iconOnClick={() => setHiddenNodes(new Set())}
+                          iconOnClickAriaLabel="Show hidden nodes"
+                        >
+                          {hiddenNodes.size} hidden
+                        </EuiBadge>
+                      </EuiFlexItem>
+                    )}
+                  </EuiFlexGroup>
                 </Panel>
-              </ReactFlow>
-            </div>
-          </EuiPanel>
-
-        </>
+              )}
+            </ReactFlow>
+          </div>
+        </MapFrame>
       )}
 
       {selectedNode && graph && (
@@ -919,7 +954,7 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         />
       )}
 
-      {showInspect && displayed && (
+      {showInspect && (
         <InspectFlyout
           title={`${srcField} → ${dstField}${groupField ? ` (grouped by ${groupField})` : ''}`}
           onClose={() => setShowInspect(false)}
@@ -928,7 +963,8 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
               {
                 id: 'request',
                 name: 'Request',
-                content: graph?._debug?.request ?? null,
+                // null means loading; with no graph (e.g. the fetch failed) there is nothing to wait for.
+                content: graph ? graph._debug?.request ?? {} : error ? {} : null,
               },
               {
                 id: 'response',
@@ -938,15 +974,17 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
               {
                 id: 'graph',
                 name: 'Graph',
-                content: serializeConnectionsGraph(displayed.graph, {
-                  srcField,
-                  dstField,
-                  groupField: groupField || undefined,
-                  index: indexPattern,
-                  from,
-                  to,
-                  kql: kql || undefined,
-                }),
+                content: displayed
+                  ? serializeConnectionsGraph(displayed.graph, {
+                      srcField,
+                      dstField,
+                      groupField: groupField || undefined,
+                      index: indexPattern,
+                      from,
+                      to,
+                      kql: kql || undefined,
+                    })
+                  : {},
               },
             ] as InspectTab[]
           }

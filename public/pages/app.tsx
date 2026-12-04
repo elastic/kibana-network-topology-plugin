@@ -27,6 +27,7 @@ import { TopologyView } from './topology_view';
 import { ConnectionsView } from './connections_view';
 import { DeviceListView } from './device_list';
 import { SetupGuide } from './setup_guide';
+import { HeaderActionsProvider } from '../hooks/header_actions';
 
 type ViewMode = 'overview' | 'topology' | 'connections' | 'devices' | 'setup';
 
@@ -48,6 +49,8 @@ export const NetworkTopologyApp: React.FC = () => {
   const [isPaused, setIsPaused] = useState(false);
   const [refreshInterval, setRefreshInterval] = useState(30000);
   const [refreshKey, setRefreshKey] = useState(0);
+  // Where views portal their header actions (e.g. Inspect) — see HeaderActions.
+  const [headerActionsSlot, setHeaderActionsSlot] = useState<HTMLElement | null>(null);
 
   const handleSiteClick = useCallback((site: string) => {
     setScope({ site });
@@ -89,11 +92,19 @@ export const NetworkTopologyApp: React.FC = () => {
   if (scope.cidr) breadcrumbs.push({ text: scope.cidr, onClick: () => {} });
 
   return (
+    <HeaderActionsProvider slot={headerActionsSlot}>
     <EuiPage paddingSize="l">
       <EuiPageBody>
         <EuiPageHeader>
           <EuiPageHeaderSection style={{ width: '100%' }}>
-            <EuiBreadcrumbs breadcrumbs={breadcrumbs} truncate={false} />
+            <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false}>
+              <EuiFlexItem>
+                <EuiBreadcrumbs breadcrumbs={breadcrumbs} truncate={false} />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <div ref={setHeaderActionsSlot} data-test-subj="headerActions" />
+              </EuiFlexItem>
+            </EuiFlexGroup>
             <EuiSpacer size="s" />
             <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false}>
               <EuiFlexItem grow={false}>
@@ -158,7 +169,6 @@ export const NetworkTopologyApp: React.FC = () => {
           <TopologyView
             site={scope.site}
             cidr={scope.cidr}
-            onBackToOverview={handleBackToOverview}
             from={start}
             to={end}
             refreshKey={refreshKey}
@@ -173,5 +183,6 @@ export const NetworkTopologyApp: React.FC = () => {
         {viewMode === 'setup' && <SetupGuide />}
       </EuiPageBody>
     </EuiPage>
+    </HeaderActionsProvider>
   );
 };
