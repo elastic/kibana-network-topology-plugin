@@ -22,7 +22,9 @@ interface PluginStartDeps {
 }
 
 export class NetworkTopologyPlugin implements Plugin {
-  constructor(private readonly initializerContext: PluginInitializerContext) {}
+  // Accepted to keep the standard plugin signature; the browser side has no
+  // initializer state of its own to read.
+  constructor(_initializerContext: PluginInitializerContext) {}
 
   public setup(core: CoreSetup<PluginStartDeps>) {
     core.application.register({

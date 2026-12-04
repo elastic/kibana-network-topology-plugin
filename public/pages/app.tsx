@@ -29,6 +29,15 @@ import { SetupGuide } from './setup_guide';
 
 type ViewMode = 'overview' | 'topology' | 'devices' | 'setup';
 
+const TAB_LABELS: Record<ViewMode, string> = {
+  overview: 'Overview',
+  topology: 'Topology Map',
+  devices: 'Devices',
+  setup: 'Setup',
+};
+
+const TABS = Object.keys(TAB_LABELS) as ViewMode[];
+
 export const NetworkTopologyApp: React.FC = () => {
   const [viewMode, setViewMode] = useState<ViewMode>('overview');
   const [scope, setScope] = useState<{ site?: string; cidr?: string }>({});
@@ -113,15 +122,9 @@ export const NetworkTopologyApp: React.FC = () => {
         </EuiPageHeader>
 
         <EuiTabs>
-          {(['overview', 'topology', 'devices', 'setup'] as ViewMode[]).map((tab) => (
+          {TABS.map((tab) => (
             <EuiTab key={tab} isSelected={viewMode === tab} onClick={() => setViewMode(tab)}>
-              {tab === 'overview'
-                ? 'Overview'
-                : tab === 'topology'
-                ? 'Topology Map'
-                : tab === 'devices'
-                ? 'Devices'
-                : 'Setup'}
+              {TAB_LABELS[tab]}
             </EuiTab>
           ))}
         </EuiTabs>
