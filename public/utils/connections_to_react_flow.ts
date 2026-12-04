@@ -10,6 +10,7 @@ import type { Edge, Node } from '@xyflow/react';
 import type { ConnectionRole, ConnectionsGraph } from '../../common';
 import { CONNECTION_ROLE_COLORS } from '../../common';
 import { NODE_BOX_WIDTH, NODE_CIRCLE_SIZE, pickEdgeSides } from './edge_geometry';
+import type { Box } from './fit_viewport';
 import { buildGroupColorMap, nodeDisplayLabel } from './group_colors';
 
 export interface ConnectionNodeData extends Record<string, unknown> {
@@ -60,6 +61,14 @@ export const sqrtScale = (
 };
 
 const maxOf = (values: number[]): number => values.reduce((max, v) => Math.max(max, v), 0);
+
+/** A laid-out node's bounding box: the circle plus the label block beneath it. */
+export const connectionNodeBox = ({ position, data }: Node<ConnectionNodeData>): Box => ({
+  x: position.x,
+  y: position.y,
+  width: NODE_BOX_WIDTH,
+  height: data.circleSize + LABEL_BLOCK_HEIGHT,
+});
 
 /**
  * Converts a connections graph into React Flow nodes and edges, laid out as a

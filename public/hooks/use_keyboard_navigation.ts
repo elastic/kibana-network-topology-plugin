@@ -7,6 +7,7 @@
 
 import { useEffect, useCallback, useMemo, useState, type RefObject } from 'react';
 import { useReactFlow, type Edge, type Node } from '@xyflow/react';
+import { useFitView } from './use_fit_view';
 import {
   buildAdjacency,
   findNodeInDirection as findNodeInDirectionOf,
@@ -58,7 +59,8 @@ export const useKeyboardNavigation = <N extends Node, E extends Edge>({
   containerRef,
 }: UseKeyboardNavigationOptions<N, E>): UseKeyboardNavigationResult<N> => {
   const [screenReaderAnnouncement, setScreenReaderAnnouncement] = useState<string>('');
-  const { getViewport, getNodesBounds, setCenter, zoomIn, zoomOut, fitView } = useReactFlow();
+  const { getViewport, getNodesBounds, setCenter, zoomIn, zoomOut } = useReactFlow();
+  const fitView = useFitView();
 
   const adjacency = useMemo(() => buildAdjacency(edges), [edges]);
 

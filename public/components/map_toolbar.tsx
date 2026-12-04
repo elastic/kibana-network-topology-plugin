@@ -19,6 +19,7 @@ import {
 } from '@elastic/eui';
 import { css } from '@emotion/react';
 import { useReactFlow, useStore, type ReactFlowState } from '@xyflow/react';
+import { useFitView } from '../hooks/use_fit_view';
 
 // A left-hand toolbar in the style of APM's service map: grouped icon buttons, with
 // the legend, settings and notices tucked into popovers so they cost no map height.
@@ -111,7 +112,8 @@ export const MapToolbar: React.FC<Props> = ({
   ...rest
 }) => {
   const { euiTheme } = useEuiTheme();
-  const { fitView, zoomIn, zoomOut } = useReactFlow();
+  const { zoomIn, zoomOut } = useReactFlow();
+  const fitView = useFitView();
   const { minZoomReached, maxZoomReached } = useStore(zoomLimitSelector);
 
   const containerStyles = css`

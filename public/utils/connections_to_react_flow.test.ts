@@ -7,8 +7,8 @@
 
 import type { ConnectionRole, ConnectionsGraph, ConnectionsLink, ConnectionsNode } from '../../common';
 import { CONNECTION_GROUP_PALETTE, CONNECTION_ROLE_COLORS } from '../../common';
-import { connectionsToReactFlow, sqrtScale } from './connections_to_react_flow';
-import { NODE_CIRCLE_SIZE } from './edge_geometry';
+import { connectionNodeBox, connectionsToReactFlow, sqrtScale } from './connections_to_react_flow';
+import { NODE_BOX_WIDTH, NODE_CIRCLE_SIZE } from './edge_geometry';
 
 const node = (
   id: string,
@@ -203,5 +203,21 @@ describe('connectionsToReactFlow', () => {
 
     expect(nodes).toHaveLength(2);
     expect(edges).toHaveLength(2);
+  });
+});
+
+describe('connectionNodeBox', () => {
+  it('covers the node box: its position, the fixed width, and circle plus label height', () => {
+    const { nodes } = connectionsToReactFlow(
+      graph([node('a', 'source', { sessions: 1000 }), node('b', 'destination')], [link('a', 'b')])
+    );
+    const [a] = nodes;
+
+    expect(connectionNodeBox(a)).toEqual({
+      x: a.position.x,
+      y: a.position.y,
+      width: NODE_BOX_WIDTH,
+      height: a.data.circleSize + 32,
+    });
   });
 });

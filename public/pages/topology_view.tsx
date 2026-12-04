@@ -14,7 +14,6 @@ import {
   useNodesState,
   useEdgesState,
   useNodesInitialized,
-  useReactFlow,
   type Node,
   type Edge,
   type EdgeTypes,
@@ -41,6 +40,7 @@ import { css } from '@emotion/react';
 import type { TopologyGraph } from '../../common';
 import { DEFAULT_SNMP_INDEX } from '../../common';
 import { useApi } from '../hooks/use_api';
+import { useFitView } from '../hooks/use_fit_view';
 import type { TopologyEdgeData, TopologyNodeData } from '../utils/graph_to_react_flow';
 import { graphToReactFlow } from '../utils/graph_to_react_flow';
 import {
@@ -103,7 +103,7 @@ const TopologyViewInner: React.FC<Props> = ({
 }) => {
   const api = useApi();
   const { colorMode } = useEuiTheme();
-  const { fitView } = useReactFlow();
+  const fitView = useFitView();
   const [graph, setGraph] = useState<TopologyGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

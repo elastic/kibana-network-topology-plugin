@@ -14,7 +14,6 @@ import {
   Panel,
   useNodesState,
   useEdgesState,
-  useNodesInitialized,
   useReactFlow,
   type Edge,
   type EdgeTypes,
@@ -72,7 +71,9 @@ import { useDismissedNotices } from '../hooks/use_dismissed_notices';
 import { useMapFullscreen } from '../hooks/use_map_fullscreen';
 import { useKeyboardNavigation } from '../hooks/use_keyboard_navigation';
 import type { ConnectionEdgeData, ConnectionNodeData } from '../utils/connections_to_react_flow';
-import { connectionsToReactFlow } from '../utils/connections_to_react_flow';
+import { connectionNodeBox, connectionsToReactFlow } from '../utils/connections_to_react_flow';
+import { getFitViewport } from '../utils/fit_viewport';
+import { useFitOnLayout } from '../hooks/use_fit_on_layout';
 import { applyDragOverrides, recordDragOverrides } from '../utils/drag_overrides';
 import type { DragOverrides } from '../utils/drag_overrides';
 import { formatCount } from '../utils/format';
@@ -90,7 +91,7 @@ const MAX_RENDER_LINKS = 1000;
 // Field and size controls fetch as you change them; this collapses keystrokes
 // into a single request.
 const FETCH_DEBOUNCE_MS = 300;
-// Same zoom range as the topology map; fitView clamps to minZoom.
+// Same zoom range as the topology map.
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4;
 // Module-level so the reference stays stable across renders.
@@ -115,7 +116,6 @@ type KibanaServices = CoreStart & {
 const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const api = useApi();
   const { colorMode } = useEuiTheme();
-  const { fitView } = useReactFlow();
   const { services } = useKibana<KibanaServices>();
   const SearchBar = services.unifiedSearch.ui.SearchBar;
   const getSecurityUrl = useCallback(
@@ -139,7 +139,13 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const [submittedQuery, setSubmittedQuery] = useState<Query>({ language: 'kuery', query: '' });
   const [filters, setFilters] = useState<Filter[]>([]);
 
-  const [graph, setGraph] = useState<ConnectionsGraph | null>(null);
+  // The graph together with the inputs it was fetched for, in one state value so the
+  // two can never be observed out of step (the fetch callback runs outside React's
+  // batching). See useFitOnLayout.
+  const [fetched, setFetched] = useState<{ graph: ConnectionsGraph; dataKey: string } | null>(
+    null
+  );
+  const graph = fetched?.graph ?? null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -156,12 +162,15 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const dragOverridesRef = useRef<DragOverrides>(new Map());
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ConnectionNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge<ConnectionEdgeData>>([]);
-  // True once every node has been measured — fitView needs real node dimensions.
-  const nodesInitialized = useNodesInitialized();
 
   const indexPattern = selectedDataView?.getIndexPattern();
   const kql = typeof submittedQuery.query === 'string' ? submittedQuery.query : '';
   const filtersJson = filters.length > 0 ? JSON.stringify(filters) : undefined;
+  // The inputs that decide *which* graph comes back, as opposed to how much of it
+  // (the limits). A fetched graph whose key differs from this one is stale.
+  const dataKey = [indexPattern, srcField, dstField, groupField, kql, filtersJson, from, to].join(
+    '|'
+  );
 
   useEffect(() => {
     if (!srcField || !dstField) return;
@@ -188,7 +197,7 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         })
         .then((g) => {
           if (cancelled) return;
-          setGraph(g);
+          setFetched({ graph: g, dataKey });
           setError(null);
           setLoading(false);
         })
@@ -205,6 +214,7 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     };
   }, [
     api,
+    dataKey,
     indexPattern,
     srcField,
     dstField,
@@ -392,18 +402,43 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   );
 
   const displayedGraph = displayed?.graph;
+  // Laid out synchronously with the graph, so the fit below always sees the layout
+  // that matches what is being shown — never the previous graph's nodes.
+  const layout = useMemo(
+    () => (displayedGraph ? connectionsToReactFlow(displayedGraph) : null),
+    [displayedGraph]
+  );
+
+  // Which graph is this: the fetch inputs plus focus and hidden nodes (client-side
+  // filters over the same data). The view is fitted once per key — see useFitOnLayout.
+  // The time range is part of it: a wider range can lay out far wider than the view
+  // the operator is looking at. Auto-refresh re-sends the same range, so it is not.
+  const fitKey = [dataKey, focusNodeId, [...hiddenNodes].sort().join(',')].join('|');
+  const boxes = useMemo(
+    () =>
+      layout
+        ? applyDragOverrides(layout.nodes, dragOverridesRef.current).map(connectionNodeBox)
+        : [],
+    [layout]
+  );
+  const { width: mapWidth, height: mapHeight } = useFitOnLayout({
+    boxes,
+    dataIsCurrent: fetched?.dataKey === dataKey,
+    fitKey,
+  });
+  const { setViewport } = useReactFlow();
+
   useEffect(() => {
-    if (!displayedGraph) return;
-    const { nodes: flowNodes, edges: flowEdges } = connectionsToReactFlow(displayedGraph);
+    if (!layout) return;
     // Selection is carried here rather than by the sync effect below, which does not
     // re-fire on a refresh (selectedNodeId is unchanged) and would lose the highlight.
     setNodes(
-      applyDragOverrides(flowNodes, dragOverridesRef.current).map((n) =>
+      applyDragOverrides(layout.nodes, dragOverridesRef.current).map((n) =>
         n.id === selectedNodeIdRef.current ? { ...n, selected: true } : n
       )
     );
-    setEdges(flowEdges);
-  }, [displayedGraph, setNodes, setEdges]);
+    setEdges(layout.edges);
+  }, [layout, setNodes, setEdges]);
 
   // Keeps React Flow's `selected` flag in step with the open flyout. The identity
   // short-circuit avoids churning node refs, which keeps the node's memo effective.
@@ -418,38 +453,15 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
 
   // Clears drag overrides, re-runs the layout and re-fits the viewport.
   const handleResetLayout = useCallback(() => {
-    if (!displayedGraph) return;
+    if (!layout) return;
     dragOverridesRef.current.clear();
-    const { nodes: relaidOut } = connectionsToReactFlow(displayedGraph);
-    setNodes(relaidOut.map((n) => (n.id === selectedNodeId ? { ...n, selected: true } : n)));
-    // Deferred until the new positions have committed to the DOM.
-    window.requestAnimationFrame(() => {
-      void fitView();
+    setNodes(layout.nodes.map((n) => (n.id === selectedNodeId ? { ...n, selected: true } : n)));
+    const viewport = getFitViewport(layout.nodes.map(connectionNodeBox), {
+      width: mapWidth,
+      height: mapHeight,
     });
-  }, [displayedGraph, selectedNodeId, setNodes, fitView]);
-
-  // Fit on the first laid-out graph and whenever what is shown is a different graph
-  // (fields, filters, focus, hidden nodes) — but deliberately NOT on background
-  // refreshes, which would yank the viewport away from where the operator panned.
-  const viewKey = [
-    indexPattern,
-    srcField,
-    dstField,
-    groupField,
-    kql,
-    filtersJson,
-    focusNodeId,
-    [...hiddenNodes].sort().join(','),
-  ].join('|');
-  const fittedForRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!nodesInitialized || fittedForRef.current === viewKey) return;
-    fittedForRef.current = viewKey;
-    const frame = window.requestAnimationFrame(() => {
-      void fitView();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [nodesInitialized, viewKey, fitView]);
+    if (viewport) void setViewport(viewport);
+  }, [layout, selectedNodeId, mapWidth, mapHeight, setNodes, setViewport]);
 
   const mapDescriptionId = useGeneratedHtmlId({ prefix: 'connectionsKeyboardHelp' });
   const { screenReaderAnnouncement } = useKeyboardNavigation({
