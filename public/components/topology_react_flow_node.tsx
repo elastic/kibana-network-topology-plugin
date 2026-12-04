@@ -284,6 +284,10 @@ export const TopologyReactFlowNode = memo(
             title={data.label}
             content={tooltipContent}
             position="right"
+            // The default inline-block anchor shrinks to the label's width and sits
+            // left-aligned in the node box, pulling the circle off the box centre that
+            // edge anchors are computed from (see getCircleCentre).
+            display="block"
             disableScreenReaderOutput
           >
             {nodeBody}
