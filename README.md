@@ -12,7 +12,7 @@ A Kibana Observability plugin for **network monitoring and topology mapping**. C
 
 - **Site overview** — Health card grid showing aggregated device and interface status per site
 - **Interactive topology graph** — React Flow graph with a tiered layout, zoom, pan, draggable devices, keyboard navigation, and node type visibility toggles
-- **Connections view** — Arkime-style force-directed relationship graph between any two aggregatable ECS fields (`source.ip` → `destination.ip` by default), sized by session volume, with click-to-inspect, 1-hop focus, field-pair pivoting, inline KQL filter buttons, and Security app deep links
+- **Connections view** — Arkime-style relationship graph between any two aggregatable ECS fields (`source.ip` → `destination.ip` by default), sized by session volume, with click-to-inspect, 1-hop focus, field-pair pivoting, inline KQL filter buttons, and Security app deep links
 - **Device detail flyout** — Interface table, ARP neighbors, BGP peer sessions, OSPF adjacencies
 - **Device inventory list** — Searchable, paginated table of all devices with KQL filtering
 - **Multi-layer topology discovery** — L2 (MAC table), L3 (ARP), BGP overlay, and OSPF adjacency links
@@ -195,7 +195,7 @@ Default login: `elastic` / `changeme`
 
 ## Connections view
 
-The **Connections** tab renders a force-directed graph of the relationship between
+The **Connections** tab renders a layered graph (sources above destinations, built with React Flow) of the relationship between
 **any two aggregatable fields** in the selected data view — not just SNMP topology.
 Pick a *field pair* and the server aggregates the top talkers into ready-to-render
 nodes and links.
@@ -233,11 +233,12 @@ value appeared on the left, the right, or both.
   - Peer table with direction, session count, and bytes per link
   - **`+` / `−` filter buttons** on each peer row — adds a KQL `match_phrase` inclusion or exclusion filter to the search bar instantly; the graph re-fetches behind the open flyout so you can stack filters without closing it
   - Hide node, Focus, and Copy value actions
-- **Focus** narrows the canvas to a node's 1-hop neighbourhood; **double-click** the background to clear focus and selection
-- **Drag** a node to pin it in place (pins survive data refreshes); **Release pins** drops all pins and re-runs the layout
-- Scroll to zoom, drag the background to pan
+- **Focus** narrows the map to a node's 1-hop neighbourhood; **double-click** the background to clear focus and selection
+- **Drag** a node to move it (positions survive data refreshes); **Reset layout** in the map controls drops all moves and re-runs the layout
+- Scroll to zoom, drag the background to pan, or use the zoom / fit-view controls. Keyboard: Tab between nodes, arrow keys to the nearest connected node, Enter to open details, `+` / `-` / `0` to zoom and fit
+- Hover a node to see its stats and highlight its connections
 - **Show labels** toggle displays or hides node ID labels independently of zoom level
-- Disconnected components (island pairs, isolated clusters) are automatically separated into distinct regions of the canvas on initial load
+- Disconnected components (island pairs, isolated clusters) are automatically separated into distinct regions of the map on initial load
 
 **Group by (diversity field).** Set the optional "Group by" field to disambiguate same-IP or same-hostname entities that actually belong to different network contexts (Docker bridges, overlapping VLANs, multi-tenant environments). When active, a three-level aggregation (`group → source → destination`) is used: source nodes are coloured by group value, destination nodes remain shared. Cross-group communication is naturally visible wherever two group-coloured nodes point at the same destination. Any aggregatable field works — `observer.hostname`, `network.site`, or a customer-specific tenant field are common choices.
 
@@ -295,8 +296,8 @@ Field mappings are documented in [`docs/field-reference.md`](docs/field-referenc
 │ Client (public/)                                     │
 │  Site Overview → Topology Map → Device Flyout        │
 │  React Flow (@xyflow/react) · tiered layout · DOM    │
-│  Connections Canvas → Node Flyout (field pivoting)   │
-│  Connections: D3 force layout · Canvas 2D · Quadtree │
+│  Connections Map → Node Flyout (field pivoting)      │
+│  Connections: React Flow · dagre layered layout      │
 │  Visibility toggles · BGP/OSPF/ARP link rendering    │
 ├──────────────────────────────────────────────────────┤
 │ Server (server/)                                     │

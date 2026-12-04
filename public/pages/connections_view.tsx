@@ -7,6 +7,23 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ReactFlow,
+  ReactFlowProvider,
+  ConnectionMode,
+  Background,
+  Panel,
+  useNodesState,
+  useEdgesState,
+  useNodesInitialized,
+  useReactFlow,
+  type Edge,
+  type EdgeTypes,
+  type Node,
+  type NodeMouseHandler,
+  type NodeTypes,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import {
   EuiBadge,
   EuiButtonEmpty,
   EuiCallOut,
@@ -19,11 +36,16 @@ import {
   EuiIconTip,
   EuiLoadingSpinner,
   EuiPanel,
+  EuiScreenReaderLive,
+  EuiScreenReaderOnly,
   EuiSelect,
   EuiSpacer,
   EuiSwitch,
   EuiText,
+  useEuiTheme,
+  useGeneratedHtmlId,
 } from '@elastic/eui';
+import { css } from '@emotion/react';
 import type { InspectTab } from '../components/inspect_flyout';
 import { InspectFlyout } from '../components/inspect_flyout';
 import { serializeConnectionsGraph } from '../utils/serialize_graph';
@@ -41,22 +63,39 @@ import {
   CONNECTIONS_DEFAULTS,
   CONNECTIONS_LIMITS,
 } from '../../common';
-import { ConnectionsCanvas } from '../components/connections_canvas';
 import { ConnectionNodeFlyout } from '../components/connection_node_flyout';
+import { ConnectionReactFlowEdge } from '../components/connection_react_flow_edge';
+import { ConnectionReactFlowNode } from '../components/connection_react_flow_node';
+import { TopologyMapControls } from '../components/topology_map_controls';
+import { HighlightedNodeProvider } from '../hooks/use_highlighted_node';
+import { useKeyboardNavigation } from '../hooks/use_keyboard_navigation';
+import type { ConnectionEdgeData, ConnectionNodeData } from '../utils/connections_to_react_flow';
+import { connectionsToReactFlow } from '../utils/connections_to_react_flow';
+import { applyDragOverrides, recordDragOverrides } from '../utils/drag_overrides';
+import type { DragOverrides } from '../utils/drag_overrides';
 import { formatCount } from '../utils/format';
 import { buildGroupColorMap } from '../utils/group_colors';
 
-// Matches topology_view: above this size animations auto-disable to protect
-// against perf cliffs. Users can always override via the toolbar switch.
-const LARGE_GRAPH_NODE_THRESHOLD = 300;
-// Safety net on top of the server-side caps — a 200 × 25 request can legitimately
-// return ~5,000 links, which is past what the canvas is budgeted for.
-const MAX_RENDER_NODES = 1200;
-const MAX_RENDER_LINKS = 2000;
+// Defined outside the component so the references are stable across renders —
+// inline objects would make React Flow remount every node and edge.
+const nodeTypes: NodeTypes = { connection: ConnectionReactFlowNode };
+const edgeTypes: EdgeTypes = { connection: ConnectionReactFlowEdge };
+
+// Every node and edge is real DOM, so the render budget is tighter than the
+// server-side caps — a 200 × 25 request can legitimately return ~5,000 links.
+const MAX_RENDER_NODES = 500;
+const MAX_RENDER_LINKS = 1000;
 // Field and size controls fetch as you change them; this collapses keystrokes
 // into a single request.
 const FETCH_DEBOUNCE_MS = 300;
+// React Flow sizes itself from its container, and nothing in the surrounding page
+// chain establishes a definite height — see the same constant in topology_view.
 const CANVAS_HEIGHT = 700;
+// Same zoom range as the topology map; fitView clamps to minZoom.
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 4;
+// Module-level so the reference stays stable across renders.
+const SNAP_GRID: [number, number] = [1, 1];
 
 /** Kibana field types that can back a `terms` aggregation for this view. */
 const PIVOTABLE_FIELD_TYPES = new Set(['ip', 'string', 'number']);
@@ -74,8 +113,10 @@ type KibanaServices = CoreStart & {
   unifiedSearch: UnifiedSearchPublicPluginStart;
 };
 
-export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
+const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const api = useApi();
+  const { colorMode } = useEuiTheme();
+  const { fitView } = useReactFlow();
   const { services } = useKibana<KibanaServices>();
   const SearchBar = services.unifiedSearch.ui.SearchBar;
   const getSecurityUrl = useCallback(
@@ -106,31 +147,18 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
   const [hiddenNodes, setHiddenNodes] = useState<Set<string>>(new Set());
-  // null = follow auto (off on large graphs, on otherwise). true/false = explicit user choice.
-  const [animationsUserPref, setAnimationsUserPref] = useState<boolean | null>(null);
   const [showLabels, setShowLabels] = useState(true);
-  const [releasePinsKey, setReleasePinsKey] = useState(0);
 
   const [showInspect, setShowInspect] = useState(false);
   const [debugResponse, setDebugResponse] = useState<object | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const [canvasWidth, setCanvasWidth] = useState(0);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    // Read the initial width immediately (ResizeObserver fires async)
-    const initial = el.getBoundingClientRect().width;
-    if (initial) setCanvasWidth(Math.floor(initial));
-    const obs = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w) setCanvasWidth(Math.floor(w));
-    });
-    obs.observe(el);
-    return () => obs.disconnect();
-    // Re-runs once a graph arrives and the container div is actually in the DOM.
-  }, [graph]);
+  // Positions the operator has dragged nodes to — survive data refreshes.
+  const dragOverridesRef = useRef<DragOverrides>(new Map());
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<ConnectionNodeData>>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge<ConnectionEdgeData>>([]);
+  // True once every node has been measured — fitView needs real node dimensions.
+  const nodesInitialized = useNodesInitialized();
 
   const indexPattern = selectedDataView?.getIndexPattern();
   const kql = typeof submittedQuery.query === 'string' ? submittedQuery.query : '';
@@ -200,6 +228,7 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
     setFocusNodeId(null);
     setHiddenNodes(new Set());
     setDebugResponse(null);
+    dragOverridesRef.current.clear();
   }, [srcField, dstField, groupField, indexPattern, from, to, kql, filtersJson]);
 
   const fieldOptions = useMemo(() => {
@@ -278,7 +307,14 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
     maxGroups,
   ]);
 
-  const handleNodeClick = useCallback((id: string) => setSelectedNodeId(id), []);
+  const handleNodeSelect = useCallback((node: Node<ConnectionNodeData>) => {
+    setSelectedNodeId(node.id);
+  }, []);
+  const handleNodeClick = useCallback<NodeMouseHandler<Node<ConnectionNodeData>>>(
+    (_event, node) => handleNodeSelect(node),
+    [handleNodeSelect]
+  );
+  const handleCloseFlyout = useCallback(() => setSelectedNodeId(null), []);
   const handleBackgroundReset = useCallback(() => {
     setSelectedNodeId(null);
     setFocusNodeId(null);
@@ -343,6 +379,97 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
     [graph, selectedNodeId]
   );
 
+  const selectedNodeIdRef = useRef(selectedNodeId);
+  selectedNodeIdRef.current = selectedNodeId;
+
+  // Captures terminal drag positions before delegating, so live-drag rendering is
+  // untouched while the drop position survives the next data refresh.
+  const handleNodesChange = useCallback<typeof onNodesChange>(
+    (changes) => {
+      recordDragOverrides(changes, dragOverridesRef.current);
+      onNodesChange(changes);
+    },
+    [onNodesChange]
+  );
+
+  const displayedGraph = displayed?.graph;
+  useEffect(() => {
+    if (!displayedGraph) return;
+    const { nodes: flowNodes, edges: flowEdges } = connectionsToReactFlow(displayedGraph);
+    // Selection is carried here rather than by the sync effect below, which does not
+    // re-fire on a refresh (selectedNodeId is unchanged) and would lose the highlight.
+    setNodes(
+      applyDragOverrides(flowNodes, dragOverridesRef.current).map((n) =>
+        n.id === selectedNodeIdRef.current ? { ...n, selected: true } : n
+      )
+    );
+    setEdges(flowEdges);
+  }, [displayedGraph, setNodes, setEdges]);
+
+  // Keeps React Flow's `selected` flag in step with the open flyout. The identity
+  // short-circuit avoids churning node refs, which keeps the node's memo effective.
+  useEffect(() => {
+    setNodes((nds) =>
+      nds.map((n) => {
+        const expected = n.id === selectedNodeId;
+        return n.selected === expected ? n : { ...n, selected: expected };
+      })
+    );
+  }, [selectedNodeId, setNodes]);
+
+  // Clears drag overrides, re-runs the layout and re-fits the viewport.
+  const handleResetLayout = useCallback(() => {
+    if (!displayedGraph) return;
+    dragOverridesRef.current.clear();
+    const { nodes: relaidOut } = connectionsToReactFlow(displayedGraph);
+    setNodes(relaidOut.map((n) => (n.id === selectedNodeId ? { ...n, selected: true } : n)));
+    // Deferred until the new positions have committed to the DOM.
+    window.requestAnimationFrame(() => {
+      void fitView();
+    });
+  }, [displayedGraph, selectedNodeId, setNodes, fitView]);
+
+  // Fit on the first laid-out graph and whenever what is shown is a different graph
+  // (fields, filters, focus, hidden nodes) — but deliberately NOT on background
+  // refreshes, which would yank the viewport away from where the operator panned.
+  const viewKey = [
+    indexPattern,
+    srcField,
+    dstField,
+    groupField,
+    kql,
+    filtersJson,
+    focusNodeId,
+    [...hiddenNodes].sort().join(','),
+  ].join('|');
+  const fittedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!nodesInitialized || fittedForRef.current === viewKey) return;
+    fittedForRef.current = viewKey;
+    const frame = window.requestAnimationFrame(() => {
+      void fitView();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [nodesInitialized, viewKey, fitView]);
+
+  const mapDescriptionId = useGeneratedHtmlId({ prefix: 'connectionsKeyboardHelp' });
+  const { screenReaderAnnouncement } = useKeyboardNavigation({
+    nodes,
+    edges,
+    selectedDeviceId: selectedNodeId,
+    onNodeSelect: handleNodeSelect,
+    onClose: handleCloseFlyout,
+    containerRef,
+  });
+
+  const canvasContainerStyles = css`
+    width: 100%;
+    height: ${CANVAS_HEIGHT}px;
+  `;
+  const toolbarStyles = css`
+    margin: 8px;
+  `;
+
   const dataViewPickerProps = {
     trigger: {
       label: selectedDataView?.getName() ?? 'Select data view',
@@ -352,9 +479,6 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
     savedDataViews,
     onChangeDataView,
   };
-
-  const isLargeGraph = (displayed?.graph.nodes.length ?? 0) >= LARGE_GRAPH_NODE_THRESHOLD;
-  const animationsDisabled = animationsUserPref ?? isLargeGraph;
 
   // When a groupField is active, build the group→colour map for the legend.
   const groupColorMap = useMemo(
@@ -605,7 +729,7 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
             color="primary"
             size="s"
           >
-            <p>The response was larger than the canvas budget. Lower the limits for a full view.</p>
+            <p>The response was larger than the map can render at once. Lower the limits for a full view.</p>
           </EuiCallOut>
           <EuiSpacer size="m" />
         </>
@@ -702,43 +826,12 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
               </EuiFlexGroup>
             </EuiFlexItem>
             <EuiFlexItem grow={false}>
-              <EuiButtonEmpty
-                size="s"
-                iconType="refresh"
-                onClick={() => setReleasePinsKey((k) => k + 1)}
-              >
-                Release pins
-              </EuiButtonEmpty>
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
               <EuiSwitch
                 compressed
                 label="Show labels"
                 checked={showLabels}
                 onChange={(e) => setShowLabels(e.target.checked)}
               />
-            </EuiFlexItem>
-            <EuiFlexItem grow={false}>
-              <EuiFlexGroup gutterSize="xs" alignItems="center" responsive={false}>
-                <EuiFlexItem grow={false}>
-                  <EuiSwitch
-                    compressed
-                    label="Disable animations"
-                    checked={animationsDisabled}
-                    onChange={(e) => setAnimationsUserPref(e.target.checked)}
-                  />
-                </EuiFlexItem>
-                {isLargeGraph && (
-                  <EuiFlexItem grow={false}>
-                    <EuiIconTip
-                      type="questionInCircle"
-                      color="subdued"
-                      content="Animations are automatically disabled on large graphs to preserve performance. The layout is solved up front instead. Toggle off to re-enable."
-                      aria-label="Why animations are disabled by default"
-                    />
-                  </EuiFlexItem>
-                )}
-              </EuiFlexGroup>
             </EuiFlexItem>
             <EuiFlexItem grow={false}>
               <EuiButtonEmpty size="s" iconType="inspect" onClick={handleInspect}>
@@ -749,23 +842,63 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
 
           <EuiSpacer size="m" />
 
-          <div ref={containerRef}>
-            <EuiPanel hasBorder hasShadow={false} paddingSize="none" style={{ overflow: 'hidden' }}>
-              {canvasWidth > 0 && (
-                <ConnectionsCanvas
-                  graph={displayed.graph}
-                  width={canvasWidth}
-                  height={CANVAS_HEIGHT}
-                  onNodeClick={handleNodeClick}
-                  onBackgroundReset={handleBackgroundReset}
-                  selectedNodeId={selectedNodeId}
-                  releasePinsKey={releasePinsKey}
-                  animationsDisabled={animationsDisabled}
-                  showLabels={showLabels}
-                />
-              )}
-            </EuiPanel>
-          </div>
+          <EuiPanel hasBorder hasShadow={false} paddingSize="none" style={{ overflow: 'hidden' }}>
+            <div
+              ref={containerRef}
+              data-labels={showLabels ? 'on' : 'off'}
+              data-test-subj="connectionsMap"
+              role="group"
+              tabIndex={0}
+              aria-label={`Connections graph with ${nodes.length} nodes.`}
+              aria-describedby={mapDescriptionId}
+              css={canvasContainerStyles}
+            >
+              <EuiScreenReaderOnly>
+                <div id={mapDescriptionId}>
+                  Use Tab to move between nodes. Use Arrow keys to move to the nearest connected node
+                  in that direction. Press Enter or Space to open a node&apos;s details. Press Escape
+                  to close. Press plus or minus to zoom, and 0 to fit all nodes in view.
+                </div>
+              </EuiScreenReaderOnly>
+              <EuiScreenReaderLive>{screenReaderAnnouncement}</EuiScreenReaderLive>
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                colorMode={colorMode.toLowerCase() as 'light' | 'dark'}
+                onNodesChange={handleNodesChange}
+                onEdgesChange={onEdgesChange}
+                onNodeClick={handleNodeClick}
+                onDoubleClick={(e) => {
+                  // Double-click on empty canvas clears selection and focus.
+                  if (e.target instanceof Element && e.target.classList.contains('react-flow__pane'))
+                    handleBackgroundReset();
+                }}
+                zoomOnDoubleClick={false}
+                nodesDraggable
+                selectNodesOnDrag={false}
+                connectionMode={ConnectionMode.Loose}
+                nodesConnectable={false}
+                // Focus is handled by the node component itself, as in the topology map.
+                nodesFocusable={false}
+                edgesFocusable={false}
+                minZoom={MIN_ZOOM}
+                maxZoom={MAX_ZOOM}
+                // Skip rendering elements outside the viewport — every element is DOM.
+                onlyRenderVisibleElements
+                // Whole-pixel positions keep node labels crisp.
+                snapToGrid
+                snapGrid={SNAP_GRID}
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background />
+                <Panel position="top-left" css={toolbarStyles}>
+                  <TopologyMapControls onResetLayout={handleResetLayout} />
+                </Panel>
+              </ReactFlow>
+            </div>
+          </EuiPanel>
 
         </>
       )}
@@ -822,3 +955,11 @@ export const ConnectionsView: React.FC<Props> = ({ from, to, refreshKey }) => {
     </div>
   );
 };
+
+export const ConnectionsView: React.FC<Props> = (props) => (
+  <ReactFlowProvider>
+    <HighlightedNodeProvider>
+      <ConnectionsViewInner {...props} />
+    </HighlightedNodeProvider>
+  </ReactFlowProvider>
+);

@@ -71,9 +71,18 @@ const SIDE_TO_POSITION: Record<EdgeSide, Position> = {
   right: Position.Right,
 };
 
+/**
+ * Diameter of a node's circle. Defaults to NODE_CIRCLE_SIZE; nodes whose circle is
+ * sized by data (the connections graph) advertise it as `data.circleSize`.
+ */
+export const getCircleSize = (node: InternalNode<Node>): number => {
+  const { circleSize } = node.data;
+  return typeof circleSize === 'number' && circleSize > 0 ? circleSize : NODE_CIRCLE_SIZE;
+};
+
 /** Projects a side onto the circle's perimeter, where the matching Handle sits. */
-const anchorOn = (centre: XYPosition, side: EdgeSide): EdgeAnchor => {
-  const radius = NODE_CIRCLE_SIZE / 2;
+const anchorOn = (centre: XYPosition, side: EdgeSide, circleSize: number): EdgeAnchor => {
+  const radius = circleSize / 2;
   const offsets: Record<EdgeSide, XYPosition> = {
     top: { x: 0, y: -radius },
     bottom: { x: 0, y: radius },
@@ -93,7 +102,7 @@ const anchorOn = (centre: XYPosition, side: EdgeSide): EdgeAnchor => {
  */
 export const getCircleCentre = (node: InternalNode<Node>): XYPosition => ({
   x: node.internals.positionAbsolute.x + (node.measured.width ?? NODE_BOX_WIDTH) / 2,
-  y: node.internals.positionAbsolute.y + NODE_CIRCLE_SIZE / 2,
+  y: node.internals.positionAbsolute.y + getCircleSize(node) / 2,
 });
 
 /**
@@ -113,7 +122,7 @@ export const getEdgeAnchors = (
   const sides = pickEdgeSides(sourceCentre, targetCentre);
 
   return {
-    source: anchorOn(sourceCentre, sides.source),
-    target: anchorOn(targetCentre, sides.target),
+    source: anchorOn(sourceCentre, sides.source, getCircleSize(sourceNode)),
+    target: anchorOn(targetCentre, sides.target, getCircleSize(targetNode)),
   };
 };

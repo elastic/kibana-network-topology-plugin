@@ -15,11 +15,16 @@ import {
 } from './edge_geometry';
 
 /** Minimal InternalNode stand-in — only the fields the geometry helpers read. */
-const internalNode = (x: number, y: number, width = NODE_BOX_WIDTH): InternalNode<Node> =>
+const internalNode = (
+  x: number,
+  y: number,
+  width = NODE_BOX_WIDTH,
+  data: Record<string, unknown> = {}
+): InternalNode<Node> =>
   ({
     id: `n-${x}-${y}`,
     position: { x, y },
-    data: {},
+    data,
     measured: { width, height: 100 },
     internals: { positionAbsolute: { x, y }, z: 0, userNode: {} },
   } as unknown as InternalNode<Node>);
@@ -87,6 +92,31 @@ describe('getCircleCentre', () => {
     } as unknown as InternalNode<Node>;
 
     expect(getCircleCentre(unmeasured).x).toBe(NODE_BOX_WIDTH / 2);
+  });
+});
+
+describe('per-node circle size', () => {
+  it('centres on the node-specific circle when data.circleSize is set', () => {
+    expect(getCircleCentre(internalNode(0, 0, NODE_BOX_WIDTH, { circleSize: 24 })).y).toBe(12);
+  });
+
+  it('anchors each end on its own circle perimeter', () => {
+    const { source, target } = getEdgeAnchors(
+      internalNode(0, 0, NODE_BOX_WIDTH, { circleSize: 24 }),
+      internalNode(0, 400, NODE_BOX_WIDTH, { circleSize: 40 })
+    );
+
+    expect(source.y).toBe(24); // centre 12 + radius 12
+    expect(target.y).toBe(400); // centre 420 - radius 20
+  });
+
+  it('ignores a non-positive or non-numeric circleSize', () => {
+    expect(getCircleCentre(internalNode(0, 0, NODE_BOX_WIDTH, { circleSize: 0 })).y).toBe(
+      NODE_CIRCLE_SIZE / 2
+    );
+    expect(getCircleCentre(internalNode(0, 0, NODE_BOX_WIDTH, { circleSize: 'big' })).y).toBe(
+      NODE_CIRCLE_SIZE / 2
+    );
   });
 });
 
