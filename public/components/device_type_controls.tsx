@@ -47,17 +47,15 @@ export const DeviceTypeControls: React.FC<DeviceTypeControlsProps> = ({
   toggleType,
 }) => {
   return (
-    <EuiFlexItem grow={false}>
-      <EuiFlexGroup gutterSize="xs" alignItems="center">
-        {[...Object.keys(DEVICE_TYPE_CONFIG), 'discovered'].map((type) => (
-          <DeviceTypeBadge
-            key={type}
-            type={type}
-            hiddenTypes={hiddenTypes}
-            toggleType={toggleType}
-          />
-        ))}
-      </EuiFlexGroup>
-    </EuiFlexItem>
+    <EuiFlexGroup gutterSize="xs" alignItems="center" wrap responsive={false}>
+      {[...Object.keys(DEVICE_TYPE_CONFIG), 'discovered'].map((type) => (
+        <DeviceTypeBadge
+          key={type}
+          type={type}
+          hiddenTypes={hiddenTypes}
+          toggleType={toggleType}
+        />
+      ))}
+    </EuiFlexGroup>
   );
 };

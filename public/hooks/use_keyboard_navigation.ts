@@ -7,7 +7,7 @@
 
 import { useEffect, useCallback, useMemo, useState, type RefObject } from 'react';
 import { useReactFlow, type Edge, type Node } from '@xyflow/react';
-import type { TopologyEdgeData, TopologyNodeData } from '../utils/graph_to_react_flow';
+import { useFitView } from './use_fit_view';
 import {
   buildAdjacency,
   findNodeInDirection as findNodeInDirectionOf,
@@ -16,25 +16,23 @@ import {
 
 const ARROW_KEYS: ArrowDirection[] = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 
-interface UseKeyboardNavigationOptions {
-  nodes: Array<Node<TopologyNodeData>>;
-  edges: Array<Edge<TopologyEdgeData>>;
+interface UseKeyboardNavigationOptions<N extends Node, E extends Edge> {
+  nodes: N[];
+  edges: E[];
   selectedDeviceId: string | null;
-  onNodeSelect: (node: Node<TopologyNodeData>) => void;
+  onNodeSelect: (node: N) => void;
   onClose: () => void;
   containerRef: RefObject<HTMLDivElement>;
 }
 
-interface UseKeyboardNavigationResult {
+interface UseKeyboardNavigationResult<N extends Node> {
   screenReaderAnnouncement: string;
-  findNodeInDirection: (
-    currentNodeId: string,
-    direction: ArrowDirection
-  ) => Node<TopologyNodeData> | null;
+  findNodeInDirection: (currentNodeId: string, direction: ArrowDirection) => N | null;
 }
 
 /**
- * Hook that provides keyboard navigation for the topology canvas.
+ * Hook that provides keyboard navigation for a React Flow map (topology or connections).
+ * Nodes may carry a string `data.label`, which is announced on focus.
  *
  * Supports:
  * - Arrow keys: Move focus to the nearest *connected* device in that direction,
@@ -52,21 +50,22 @@ interface UseKeyboardNavigationResult {
  * native focusable node wrapper (disabled here in favor of the node
  * component's own hit-target div — see topology_canvas_react_flow.tsx).
  */
-export const useKeyboardNavigation = ({
+export const useKeyboardNavigation = <N extends Node, E extends Edge>({
   nodes,
   edges,
   selectedDeviceId,
   onNodeSelect,
   onClose,
   containerRef,
-}: UseKeyboardNavigationOptions): UseKeyboardNavigationResult => {
+}: UseKeyboardNavigationOptions<N, E>): UseKeyboardNavigationResult<N> => {
   const [screenReaderAnnouncement, setScreenReaderAnnouncement] = useState<string>('');
-  const { getViewport, getNodesBounds, setCenter, zoomIn, zoomOut, fitView } = useReactFlow();
+  const { getViewport, getNodesBounds, setCenter, zoomIn, zoomOut } = useReactFlow();
+  const fitView = useFitView();
 
   const adjacency = useMemo(() => buildAdjacency(edges), [edges]);
 
   const findNodeInDirection = useCallback(
-    (currentNodeId: string, direction: ArrowDirection): Node<TopologyNodeData> | null =>
+    (currentNodeId: string, direction: ArrowDirection): N | null =>
       findNodeInDirectionOf(nodes, adjacency, currentNodeId, direction),
     [nodes, adjacency]
   );
@@ -214,7 +213,8 @@ export const useKeyboardNavigation = ({
           );
           if (nextElement instanceof HTMLElement) {
             nextElement.focus();
-            const label = nextNode.data.label || nextNode.id;
+            const { label: nodeLabel } = nextNode.data;
+            const label = typeof nodeLabel === 'string' && nodeLabel ? nodeLabel : nextNode.id;
             setScreenReaderAnnouncement(`Focused on ${label}`);
           }
         }
