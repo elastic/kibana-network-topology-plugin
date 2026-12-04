@@ -11,18 +11,21 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   license_headers:
     name: License headers
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "22.22.0"
+          node-version: "24.22.3"
 
       - name: Check license headers
         run: node scripts/check_license_headers.mjs
