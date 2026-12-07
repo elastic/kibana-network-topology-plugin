@@ -54,6 +54,7 @@ ECS `host` fields identify the monitored network device.
 | `host.name` | keyword | Core ECS | Device hostname (SNMP `sysName`) | `hq-core-rtr-01` |
 | `host.ip` | ip | Core ECS | Primary management IP address | `10.1.1.2` |
 | `host.mac` | keyword | Core ECS | Primary MAC address | `aa:bb:cc:dd:ee:01` |
+| `host.geo.location` | geo_point | Core ECS | Device position, used by the Geographic Map. Optional: when absent the device inherits its site's stored coordinates. Accepts `{lat, lon}`, `"lat,lon"`, `[lon, lat]` or WKT `POINT (lon lat)`. | `{ "lat": 38.9, "lon": -77.04 }` |
 | `host.type` | keyword | ECS ext. | Device category — set explicitly in the Logstash/Telegraf collector config. The ingest pipeline can infer it from `observer.sys_descr` as a fallback when unset. | `router`, `switch`, `firewall`, `server`, `ap`, `unknown` |
 
 ---
@@ -224,3 +225,24 @@ The pipeline performs the following on every incoming document:
    (covers Cisco, Juniper, Arista, Fortinet, Palo Alto, HPE, Aruba)
 
 The pipeline is created by `scripts/setup_elasticsearch.sh`.
+
+---
+
+## Geographic Map — Locations Index
+
+The Geographic Map places each polled device using the first match of:
+
+1. a **device override** stored in the locations index (`kind: device`, `name` = `host.name`);
+2. the device's own `host.geo.location` from SNMP data (latest document in the time range);
+3. the **site location** stored in the locations index (`kind: site`, `name` = `network.site`).
+
+Devices with no match are listed as *unplaced*, and links with an unplaced end are hidden. Locations are resolved at query time, so correcting a site's coordinates moves its devices immediately.
+
+The hidden index `.network-topology-locations` is created with an explicit mapping (`kind`, `name`, `location` geo_point, `updated_at`) the first time someone saves a location. It is created as the saving user, because Kibana's internal user cannot create arbitrary indices on a secured cluster. Access uses ordinary Elasticsearch index privileges on that index (name it explicitly in the role, since dot-prefixed indices are hidden): `read` to see stored locations, and `create_index` plus `write` to save them. Without `read`, the map still shows device-reported positions. A missing index is treated as an empty store.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/network_topology/geo` | Placed devices, links and the unplaced list |
+| `GET /api/network_topology/geo/locations` | List stored locations |
+| `PUT /api/network_topology/geo/locations` | Upsert up to 5000 `{ kind, name, lat, lon }` entries (single edit or bulk load) |
+| `DELETE /api/network_topology/geo/locations?kind=&name=` | Remove one entry |

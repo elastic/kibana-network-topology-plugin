@@ -51,7 +51,8 @@ $CURL -X PUT "${ES_URL}/_index_template/logs-snmp.topology@template" -H 'Content
             "name": { "type": "keyword" },
             "ip":   { "type": "ip" },
             "mac":  { "type": "keyword" },
-            "type": { "type": "keyword" }
+            "type": { "type": "keyword" },
+            "geo":  { "properties": { "location": { "type": "geo_point" } } }
           }
         },
         "observer": {

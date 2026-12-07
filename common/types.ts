@@ -10,6 +10,11 @@ export type DeviceStatus = 'up' | 'down' | 'degraded' | 'unknown';
 export type NetworkRole = 'core' | 'distribution' | 'access' | 'server';
 export type InterfaceStatus = 'up' | 'down' | 'testing' | 'unknown';
 
+export interface GeoPoint {
+  lat: number;
+  lon: number;
+}
+
 export interface NetworkDevice {
   id: string;
   name: string;
@@ -52,6 +57,8 @@ export interface TopologyNode {
   y?: number;
   /** false = discovered from a neighbor's ARP table only; no direct SNMP polling data */
   managed?: boolean;
+  /** Location reported by the device's own SNMP data (`host.geo.location`), when present. */
+  location?: GeoPoint;
 }
 
 export interface TopologyLink {
@@ -246,4 +253,55 @@ export interface SetupHealthResponse {
     bgpPeers: boolean;
     ospfNeighbors: boolean;
   };
+}
+
+// ── Geographic view ────────────────────────────────────────────────────────
+
+/** Where a device's position came from, in descending precedence. */
+export type LocationSource = 'device' | 'snmp' | 'site';
+
+/** A stored coordinate for a whole site, or an override for a single device. */
+export interface LocationEntry extends GeoPoint {
+  kind: 'site' | 'device';
+  /** Site name (`network.site`) or device name (`host.name`). */
+  name: string;
+}
+
+export interface GeoDevice extends GeoPoint {
+  id: string;
+  label: string;
+  type: DeviceType;
+  status: DeviceStatus;
+  site?: string;
+  locationSource: LocationSource;
+}
+
+export interface GeoLink {
+  id: string;
+  source: string;
+  target: string;
+  status: 'up' | 'down' | 'degraded';
+}
+
+export interface UnplacedDevice {
+  id: string;
+  label: string;
+  site?: string;
+}
+
+export interface GeoResponse {
+  devices: GeoDevice[];
+  /** Links whose endpoints are both placed. */
+  links: GeoLink[];
+  /** Polled devices with no resolvable location. */
+  unplaced: UnplacedDevice[];
+  /** Links dropped because at least one endpoint is unplaced. */
+  unplacedLinkCount: number;
+  /** False when the caller may not read the locations index; SNMP-reported positions still apply. */
+  locationsAccessible: boolean;
+  timestamp: string;
+}
+
+export interface LocationsResponse {
+  entries: LocationEntry[];
 }

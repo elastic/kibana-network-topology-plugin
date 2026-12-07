@@ -28,6 +28,21 @@ export const API_ROUTES = {
   HEALTH: `${API_BASE}/health`,
   SETUP_HEALTH: `${API_BASE}/setup/health`,
   CONNECTIONS: `${API_BASE}/connections`,
+  GEO: `${API_BASE}/geo`,
+  GEO_LOCATIONS: `${API_BASE}/geo/locations`,
+} as const;
+
+/**
+ * Hidden index holding plugin-owned state: site coordinates and per-device placement
+ * overrides. Access is governed by ordinary Elasticsearch index privileges, so a role
+ * needs `read` (and `write` to edit) on this index.
+ */
+export const LOCATIONS_INDEX = '.network-topology-locations';
+
+/** Upper bound on entries accepted in one write and returned in one read. */
+export const LOCATIONS_LIMITS = {
+  maxEntriesPerWrite: 5000,
+  maxEntriesPerRead: 10000,
 } as const;
 
 // ── Connections view ───────────────────────────────────────────────────────
