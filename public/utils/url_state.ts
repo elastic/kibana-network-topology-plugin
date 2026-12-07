@@ -13,10 +13,11 @@ import { CONNECTIONS_DEFAULTS } from '../../common/constants';
  * every `sanitize*` below accepts `unknown` and always returns a complete, valid value.
  */
 
-export type ViewMode = 'overview' | 'topology' | 'connections' | 'devices' | 'setup';
+export type ViewMode = 'overview' | 'topology' | 'geo' | 'connections' | 'devices' | 'setup';
 export const VIEW_MODES: readonly ViewMode[] = [
   'overview',
   'topology',
+  'geo',
   'connections',
   'devices',
   'setup',

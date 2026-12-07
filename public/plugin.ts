@@ -14,11 +14,13 @@ import type {
 } from '@kbn/core/public';
 import type { DataPublicPluginStart } from '@kbn/data-plugin/public';
 import type { UnifiedSearchPublicPluginStart } from '@kbn/unified-search-plugin/public';
+import type { MapsStartApi } from '@kbn/maps-plugin/public';
 import { PLUGIN_ID, PLUGIN_NAME } from '../common';
 
 interface PluginStartDeps {
   data: DataPublicPluginStart;
   unifiedSearch: UnifiedSearchPublicPluginStart;
+  maps?: MapsStartApi;
 }
 
 export class NetworkTopologyPlugin implements Plugin {
@@ -34,8 +36,8 @@ export class NetworkTopologyPlugin implements Plugin {
       order: 8500,
       async mount(params: AppMountParameters) {
         const { renderApp } = await import('./application');
-        const [coreStart, { data, unifiedSearch }] = await core.getStartServices();
-        return renderApp(coreStart, data, unifiedSearch, params);
+        const [coreStart, { data, unifiedSearch, maps }] = await core.getStartServices();
+        return renderApp(coreStart, data, unifiedSearch, maps, params);
       },
     });
   }
