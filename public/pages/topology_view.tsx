@@ -61,6 +61,9 @@ import { MapFrame } from '../components/map_frame';
 import { MapToolbar } from '../components/map_toolbar';
 import { HeaderActions } from '../hooks/header_actions';
 import { useMapFullscreen } from '../hooks/use_map_fullscreen';
+import { useUrlState } from '../hooks/use_url_state';
+import { useViewportUrlSync } from '../hooks/use_viewport_url_sync';
+import { sanitizeTopologyState, type MapViewport } from '../utils/url_state';
 
 // Defined outside the component so the references are stable across renders —
 // passing inline objects to nodeTypes/edgeTypes would cause React Flow to remount on every render.
@@ -107,19 +110,27 @@ const TopologyViewInner: React.FC<Props> = ({
   const [graph, setGraph] = useState<TopologyGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  // Hidden types, the open device and the pan/zoom are URL state (see useUrlState).
+  const [urlState, updateUrlState] = useUrlState('_a', sanitizeTopologyState);
+  const { selectedDeviceId, viewport } = urlState;
+  const setSelectedDeviceId = useCallback(
+    (id: string | null, replace = false) =>
+      updateUrlState({ selectedDeviceId: id }, { replace }),
+    [updateUrlState]
+  );
   const [showInspect, setShowInspect] = useState(false);
   const [debugResponse, setDebugResponse] = useState<object | null>(null);
-  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
+  const hiddenTypes = useMemo(() => new Set(urlState.hiddenTypes), [urlState.hiddenTypes]);
 
-  const toggleType = useCallback((type: string) => {
-    setHiddenTypes((prev) => {
-      const next = new Set(prev);
+  const toggleType = useCallback(
+    (type: string) => {
+      const next = new Set(hiddenTypes);
       if (next.has(type)) next.delete(type);
       else next.add(type);
-      return next;
-    });
-  }, []);
+      updateUrlState({ hiddenTypes: [...next].sort() });
+    },
+    [hiddenTypes, updateUrlState]
+  );
 
   // Stable primitive identity for the visible-type set, so effects can tell an
   // actual visibility change apart from a re-render with an equivalent Set.
@@ -171,17 +182,20 @@ const TopologyViewInner: React.FC<Props> = ({
   // Single source of truth for selecting a device — used by both mouse click and
   // keyboard Enter/Space so the two paths can't drift. Unmanaged/discovered nodes
   // have no flyout, so they are ignored.
-  const handleNodeSelect = useCallback((node: Node<TopologyNodeData>) => {
-    if (node.data?.managed === false) return;
-    setSelectedDeviceId(node.id);
-  }, []);
+  const handleNodeSelect = useCallback(
+    (node: Node<TopologyNodeData>) => {
+      if (node.data?.managed === false) return;
+      setSelectedDeviceId(node.id);
+    },
+    [setSelectedDeviceId]
+  );
 
   const handleNodeClick = useCallback<NodeMouseHandler<Node<TopologyNodeData>>>(
     (_event, node) => handleNodeSelect(node),
     [handleNodeSelect]
   );
 
-  const handleCloseFlyout = useCallback(() => setSelectedDeviceId(null), []);
+  const handleCloseFlyout = useCallback(() => setSelectedDeviceId(null), [setSelectedDeviceId]);
 
   const handleInspect = useCallback(() => {
     setShowInspect(true);
@@ -267,6 +281,9 @@ const TopologyViewInner: React.FC<Props> = ({
     };
   }, [api, site, cidr, from, to, refreshKey]);
 
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  selectedDeviceIdRef.current = selectedDeviceId;
+
   useEffect(() => {
     if (graph) {
       const { nodes: reactFlowNodes, edges: reactFlowEdges } = graphToReactFlow(
@@ -279,14 +296,25 @@ const TopologyViewInner: React.FC<Props> = ({
       setEdges(reactFlowEdges);
       // Preserve selection across data refreshes — keep the flyout open if the selected device
       // still exists as a managed node; clear it if it has disappeared from the new graph.
-      setSelectedDeviceId((prev) =>
-        prev && reactFlowNodes.some((n) => n.id === prev && n.data.managed !== false) ? prev : null
-      );
+      const selected = selectedDeviceIdRef.current;
+      if (
+        selected &&
+        !reactFlowNodes.some((n) => n.id === selected && n.data.managed !== false)
+      ) {
+        setSelectedDeviceId(null, true);
+      }
     }
-  }, [graph, hiddenTypes, setNodes, setEdges]);
+  }, [graph, hiddenTypes, setNodes, setEdges, setSelectedDeviceId]);
 
   // Tracks which visible-type set the viewport was last fitted for.
-  const fittedForRef = useRef<string | null>(null);
+  // A link that carries a viewport is opened where it was left, so the first fit is skipped.
+  const fittedForRef = useRef<string | null>(viewport ? hiddenTypesKey : null);
+  const initialViewportRef = useRef<MapViewport | null>(viewport);
+  const handleViewportChange = useCallback(
+    (next: MapViewport) => updateUrlState({ viewport: next }, { replace: true }),
+    [updateUrlState]
+  );
+  const { onMoveEnd } = useViewportUrlSync(viewport, handleViewportChange);
 
   // Fit the viewport on the first laid-out graph and whenever the visible type set
   // changes — but deliberately NOT on background data refreshes, which would yank
@@ -368,6 +396,8 @@ const TopologyViewInner: React.FC<Props> = ({
             onNodesChange={handleNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeClick={handleNodeClick}
+            defaultViewport={initialViewportRef.current ?? undefined}
+            onMoveEnd={onMoveEnd}
             nodesDraggable
             selectNodesOnDrag={false}
             connectionMode={ConnectionMode.Loose}

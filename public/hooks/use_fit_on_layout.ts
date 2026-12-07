@@ -24,6 +24,11 @@ interface Options {
    * data) never moves the operator's pan and zoom.
    */
   fitKey: string;
+  /**
+   * Treat the first layout as already fitted — for a view opened with a restored
+   * viewport (a shared link, a reload) that must not be moved. Later keys still fit.
+   */
+  skipInitialFit?: boolean;
 }
 
 /**
@@ -42,6 +47,7 @@ export const useFitOnLayout = ({
   boxes,
   dataIsCurrent,
   fitKey,
+  skipInitialFit = false,
 }: Options): { width: number; height: number } => {
   const width = useStore((s) => s.width);
   const height = useStore((s) => s.height);
@@ -50,12 +56,16 @@ export const useFitOnLayout = ({
 
   useEffect(() => {
     if (!dataIsCurrent || fittedKeyRef.current === fitKey) return;
+    if (skipInitialFit && fittedKeyRef.current === null) {
+      fittedKeyRef.current = fitKey;
+      return;
+    }
     // Null while there are no nodes or the frame has no size yet; re-runs when either changes.
     const viewport = getFitViewport(boxes, { width, height });
     if (!viewport) return;
     fittedKeyRef.current = fitKey;
     void setViewport(viewport);
-  }, [boxes, dataIsCurrent, fitKey, width, height, setViewport]);
+  }, [boxes, dataIsCurrent, fitKey, skipInitialFit, width, height, setViewport]);
 
   return { width, height };
 };

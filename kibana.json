@@ -8,6 +8,7 @@
   "ui": true,
   "requiredPlugins": [
     "data",
+    "kibanaUtils",
     "navigation",
     "unifiedSearch"
   ],
