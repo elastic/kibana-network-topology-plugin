@@ -28,8 +28,12 @@ import { ConnectionsView } from './connections_view';
 import { DeviceListView } from './device_list';
 import { SetupGuide } from './setup_guide';
 import { HeaderActionsProvider } from '../hooks/header_actions';
-
-type ViewMode = 'overview' | 'topology' | 'connections' | 'devices' | 'setup';
+import { useUrlState } from '../hooks/use_url_state';
+import {
+  sanitizeAppState,
+  sanitizeGlobalState,
+  type ViewMode,
+} from '../utils/url_state';
 
 const TAB_LABELS: Record<ViewMode, string> = {
   overview: 'Overview',
@@ -42,49 +46,66 @@ const TAB_LABELS: Record<ViewMode, string> = {
 const TABS = Object.keys(TAB_LABELS) as ViewMode[];
 
 export const NetworkTopologyApp: React.FC = () => {
-  const [viewMode, setViewMode] = useState<ViewMode>('overview');
-  const [scope, setScope] = useState<{ site?: string; cidr?: string }>({});
-  const [start, setStart] = useState('now-15m');
-  const [end, setEnd] = useState('now');
-  const [isPaused, setIsPaused] = useState(false);
-  const [refreshInterval, setRefreshInterval] = useState(30000);
+  // Tab, scope and time range live in the URL: back/forward step through them and a
+  // copied link opens the same view.
+  const [{ tab: viewMode, site, cidr }, updateApp] = useUrlState('_a', sanitizeAppState);
+  const [
+    {
+      time: { from: start, to: end },
+      refreshInterval: { pause: isPaused, value: refreshInterval },
+    },
+    updateGlobal,
+  ] = useUrlState('_g', sanitizeGlobalState);
+  const scope = { site, cidr };
   const [refreshKey, setRefreshKey] = useState(0);
   // Where views portal their header actions (e.g. Inspect) — see HeaderActions.
   const [headerActionsSlot, setHeaderActionsSlot] = useState<HTMLElement | null>(null);
 
-  const handleSiteClick = useCallback((site: string) => {
-    setScope({ site });
-    setViewMode('topology');
-  }, []);
+  // Changing tab or drilling in starts a fresh view, so the previous tab's state
+  // (selection, viewport, filters) is dropped with it; `reset` clears it from the URL.
+  const handleTabChange = useCallback(
+    (tab: ViewMode) => updateApp({ tab, site, cidr }, { reset: true }),
+    [updateApp, site, cidr]
+  );
 
-  const handleSegmentClick = useCallback((cidr: string) => {
-    setScope({ cidr });
-    setViewMode('topology');
-  }, []);
+  const handleSiteClick = useCallback(
+    (nextSite: string) =>
+      updateApp({ tab: 'topology', site: nextSite, cidr: undefined }, { reset: true }),
+    [updateApp]
+  );
 
-  const handleBackToOverview = useCallback(() => {
-    setScope({});
-    setViewMode('overview');
-  }, []);
+  const handleSegmentClick = useCallback(
+    (nextCidr: string) =>
+      updateApp({ tab: 'topology', site: undefined, cidr: nextCidr }, { reset: true }),
+    [updateApp]
+  );
 
-  const handleTimeChange = useCallback(({ start: s, end: e }: { start: string; end: string }) => {
-    setStart(s);
-    setEnd(e);
-    setRefreshKey((k) => k + 1);
-  }, []);
+  const handleBackToOverview = useCallback(
+    () => updateApp({ tab: 'overview', site: undefined, cidr: undefined }, { reset: true }),
+    [updateApp]
+  );
 
-  const handleRefresh = useCallback(({ start: s, end: e }: { start: string; end: string }) => {
-    setStart(s);
-    setEnd(e);
-    setRefreshKey((k) => k + 1);
-  }, []);
+  const handleTimeChange = useCallback(
+    ({ start: from, end: to }: { start: string; end: string }) => {
+      updateGlobal({ time: { from, to } });
+      setRefreshKey((k) => k + 1);
+    },
+    [updateGlobal]
+  );
+
+  // A refresh re-sends the same range; it is not a new state worth a history entry.
+  const handleRefresh = useCallback(
+    ({ start: from, end: to }: { start: string; end: string }) => {
+      updateGlobal({ time: { from, to } }, { replace: true });
+      setRefreshKey((k) => k + 1);
+    },
+    [updateGlobal]
+  );
 
   const handleRefreshChange = useCallback(
-    ({ isPaused: ip, refreshInterval: ri }: { isPaused: boolean; refreshInterval: number }) => {
-      setIsPaused(ip);
-      setRefreshInterval(ri);
-    },
-    []
+    ({ isPaused: pause, refreshInterval: value }: { isPaused: boolean; refreshInterval: number }) =>
+      updateGlobal({ refreshInterval: { pause, value } }, { replace: true }),
+    [updateGlobal]
   );
 
   const breadcrumbs = [{ text: 'Network Topology', onClick: handleBackToOverview }];
@@ -136,7 +157,7 @@ export const NetworkTopologyApp: React.FC = () => {
 
         <EuiTabs>
           {TABS.map((tab) => (
-            <EuiTab key={tab} isSelected={viewMode === tab} onClick={() => setViewMode(tab)}>
+            <EuiTab key={tab} isSelected={viewMode === tab} onClick={() => handleTabChange(tab)}>
               {TAB_LABELS[tab]}
             </EuiTab>
           ))}

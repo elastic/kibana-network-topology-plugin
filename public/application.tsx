@@ -13,7 +13,9 @@ import type { UnifiedSearchPublicPluginStart } from '@kbn/unified-search-plugin/
 import { KibanaRenderContextProvider } from '@kbn/react-kibana-context-render';
 import { KibanaContextProvider } from '@kbn/kibana-react-plugin/public';
 import { Router, Route } from '@kbn/shared-ux-router';
+import { createKbnUrlStateStorage, withNotifyOnErrors } from '@kbn/kibana-utils-plugin/public';
 import { NetworkTopologyApp } from './pages/app';
+import { UrlStateProvider } from './hooks/use_url_state';
 
 export function renderApp(
   core: CoreStart,
@@ -21,15 +23,30 @@ export function renderApp(
   unifiedSearch: UnifiedSearchPublicPluginStart,
   { element, history }: AppMountParameters
 ) {
+  // The page state lives in the address bar (`_g` / `_a`), so links are shareable and
+  // the browser's back/forward buttons step through it.
+  const urlStateStorage = createKbnUrlStateStorage({
+    history,
+    useHash: false,
+    // Path-based routing: state goes in the query string, not after a `#`.
+    useHashQuery: false,
+    ...withNotifyOnErrors(core.notifications.toasts),
+  });
+
   ReactDOM.render(
     <KibanaRenderContextProvider {...core}>
       <KibanaContextProvider services={{ ...core, data, unifiedSearch }}>
-        <Router history={history}>
-          <Route path="/" component={NetworkTopologyApp} />
-        </Router>
+        <UrlStateProvider storage={urlStateStorage}>
+          <Router history={history}>
+            <Route path="/" component={NetworkTopologyApp} />
+          </Router>
+        </UrlStateProvider>
       </KibanaContextProvider>
     </KibanaRenderContextProvider>,
     element
   );
-  return () => ReactDOM.unmountComponentAtNode(element);
+  return () => {
+    urlStateStorage.cancel();
+    ReactDOM.unmountComponentAtNode(element);
+  };
 }

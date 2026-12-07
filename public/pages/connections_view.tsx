@@ -57,7 +57,6 @@ import type { ConnectionsGraph } from '../../common';
 import {
   CONNECTION_FIELD_PRESETS,
   CONNECTION_ROLE_COLORS,
-  CONNECTIONS_DEFAULTS,
   CONNECTIONS_LIMITS,
 } from '../../common';
 import { ConnectionNodeFlyout } from '../components/connection_node_flyout';
@@ -74,6 +73,14 @@ import type { ConnectionEdgeData, ConnectionNodeData } from '../utils/connection
 import { connectionNodeBox, connectionsToReactFlow } from '../utils/connections_to_react_flow';
 import { getFitViewport } from '../utils/fit_viewport';
 import { useFitOnLayout } from '../hooks/use_fit_on_layout';
+import { useQueryDraft } from '../hooks/use_query_draft';
+import { useUrlState } from '../hooks/use_url_state';
+import { useViewportUrlSync } from '../hooks/use_viewport_url_sync';
+import {
+  sanitizeConnectionsState,
+  type ConnectionsUrlState,
+  type MapViewport,
+} from '../utils/url_state';
 import { applyDragOverrides, recordDragOverrides } from '../utils/drag_overrides';
 import type { DragOverrides } from '../utils/drag_overrides';
 import { formatCount } from '../utils/format';
@@ -102,6 +109,18 @@ const PIVOTABLE_FIELD_TYPES = new Set(['ip', 'string', 'number']);
 
 const CUSTOM_PRESET = 'custom';
 
+// An emptied number box reads as NaN, which has no place in a URL.
+const finiteOrMin = (value: number): number => (Number.isFinite(value) ? value : 1);
+
+const CLEARED_NODE_STATE: Pick<
+  ConnectionsUrlState,
+  'focusNodeId' | 'hiddenNodes' | 'selectedNodeId'
+> = {
+  focusNodeId: null,
+  hiddenNodes: [],
+  selectedNodeId: null,
+};
+
 interface Props {
   from: string;
   to: string;
@@ -122,22 +141,87 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     (path: string) => services.application.getUrlForApp('security', { path }),
     [services.application]
   );
-  const { selectedDataView, savedDataViews, onChangeDataView } = useDataViewSelector();
+  // Everything the operator has set up — data view, search, field pair, limits, focus,
+  // hidden nodes, selection, labels and pan/zoom — is URL state (see useUrlState).
+  const [urlState, updateUrlState] = useUrlState('_a', sanitizeConnectionsState);
+  const {
+    dataViewId,
+    kql,
+    filters,
+    srcField,
+    dstField,
+    groupField,
+    maxSources,
+    maxDstPerSource,
+    minSessions,
+    maxGroups,
+    focusNodeId,
+    selectedNodeId,
+    showLabels,
+    viewport,
+  } = urlState;
+  const hiddenNodes = useMemo(() => new Set(urlState.hiddenNodes), [urlState.hiddenNodes]);
 
-  const [srcField, setSrcField] = useState<string>(CONNECTIONS_DEFAULTS.srcField);
-  const [dstField, setDstField] = useState<string>(CONNECTIONS_DEFAULTS.dstField);
-  const [maxSources, setMaxSources] = useState<number>(CONNECTIONS_DEFAULTS.maxSources);
-  const [maxDstPerSource, setMaxDstPerSource] = useState<number>(
-    CONNECTIONS_DEFAULTS.maxDstPerSource
+  // A change to what the graph *is* (field pair, grouping, data view, search) makes
+  // any focus, hidden nodes and selection meaningless, so they are dropped with it.
+  const updateGraphInputs = useCallback(
+    (patch: Partial<ConnectionsUrlState>) =>
+      updateUrlState({ ...patch, ...CLEARED_NODE_STATE }),
+    [updateUrlState]
   );
-  const [minSessions, setMinSessions] = useState<number>(CONNECTIONS_DEFAULTS.minSessions);
-  const [groupField, setGroupField] = useState<string>('');
-  const [maxGroups, setMaxGroups] = useState<number>(CONNECTIONS_DEFAULTS.maxGroups);
 
-  // query drives the SearchBar display; submittedQuery drives the actual fetch
-  const [query, setQuery] = useState<Query>({ language: 'kuery', query: '' });
-  const [submittedQuery, setSubmittedQuery] = useState<Query>({ language: 'kuery', query: '' });
-  const [filters, setFilters] = useState<Filter[]>([]);
+  const { selectedDataView, savedDataViews, onChangeDataView, isResolving } = useDataViewSelector({
+    dataViewId,
+    onDataViewChange: useCallback(
+      (id: string, options?: { replace: boolean }) =>
+        options?.replace ? updateUrlState({ dataViewId: id }, options) : updateGraphInputs({ dataViewId: id }),
+      [updateUrlState, updateGraphInputs]
+    ),
+  });
+
+  const setSrcField = useCallback(
+    (value: string) => updateGraphInputs({ srcField: value }),
+    [updateGraphInputs]
+  );
+  const setDstField = useCallback(
+    (value: string) => updateGraphInputs({ dstField: value }),
+    [updateGraphInputs]
+  );
+  // Typing in a number box is a stream of edits, not a series of states to go back to.
+  const setMaxSources = useCallback(
+    (value: number) => updateUrlState({ maxSources: finiteOrMin(value) }, { replace: true }),
+    [updateUrlState]
+  );
+  const setMaxDstPerSource = useCallback(
+    (value: number) => updateUrlState({ maxDstPerSource: finiteOrMin(value) }, { replace: true }),
+    [updateUrlState]
+  );
+  const setMinSessions = useCallback(
+    (value: number) => updateUrlState({ minSessions: finiteOrMin(value) }, { replace: true }),
+    [updateUrlState]
+  );
+  const setMaxGroups = useCallback(
+    (value: number) => updateUrlState({ maxGroups: finiteOrMin(value) }, { replace: true }),
+    [updateUrlState]
+  );
+  const setGroupField = useCallback(
+    (value: string) => updateGraphInputs({ groupField: value }),
+    [updateGraphInputs]
+  );
+  const setSelectedNodeId = useCallback(
+    (id: string | null) => updateUrlState({ selectedNodeId: id }),
+    [updateUrlState]
+  );
+  const setFocusNodeId = useCallback(
+    (id: string | null) => updateUrlState({ focusNodeId: id }),
+    [updateUrlState]
+  );
+  const setShowLabels = useCallback(
+    (value: boolean) => updateUrlState({ showLabels: value }, { replace: true }),
+    [updateUrlState]
+  );
+
+  const { query, setQuery } = useQueryDraft(kql);
 
   // The graph together with the inputs it was fetched for, in one state value so the
   // two can never be observed out of step (the fetch callback runs outside React's
@@ -149,11 +233,6 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
-  const [hiddenNodes, setHiddenNodes] = useState<Set<string>>(new Set());
-  const [showLabels, setShowLabels] = useState(true);
-
   const [showInspect, setShowInspect] = useState(false);
   const [debugResponse, setDebugResponse] = useState<object | null>(null);
 
@@ -164,7 +243,6 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge<ConnectionEdgeData>>([]);
 
   const indexPattern = selectedDataView?.getIndexPattern();
-  const kql = typeof submittedQuery.query === 'string' ? submittedQuery.query : '';
   const filtersJson = filters.length > 0 ? JSON.stringify(filters) : undefined;
   // The inputs that decide *which* graph comes back, as opposed to how much of it
   // (the limits). A fetched graph whose key differs from this one is stale.
@@ -173,7 +251,8 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   );
 
   useEffect(() => {
-    if (!srcField || !dstField) return;
+    // Hold the first fetch until the data view is known, so it runs against the right index.
+    if (!srcField || !dstField || isResolving) return;
     let cancelled = false;
     setLoading(true);
     const timer = window.setTimeout(() => {
@@ -214,6 +293,7 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     };
   }, [
     api,
+    isResolving,
     dataKey,
     indexPattern,
     srcField,
@@ -230,15 +310,20 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     refreshKey,
   ]);
 
-  // Any new field pair or group change is a different graph — stale focus/hide/selection
-  // and stale debug data would be confusing.
+  // A different graph invalidates the debug response and any dragged positions. (Focus,
+  // hidden nodes and selection are cleared where the change is made — see
+  // updateGraphInputs — not here, so a back/forward restore keeps the ones it carries.)
   useEffect(() => {
-    setSelectedNodeId(null);
-    setFocusNodeId(null);
-    setHiddenNodes(new Set());
     setDebugResponse(null);
     dragOverridesRef.current.clear();
   }, [srcField, dstField, groupField, indexPattern, from, to, kql, filtersJson]);
+
+  // A focus on a node the (new) data no longer contains would blank the map.
+  useEffect(() => {
+    if (focusNodeId && graph && !graph.nodes.some((n) => n.id === focusNodeId)) {
+      updateUrlState({ focusNodeId: null }, { replace: true });
+    }
+  }, [graph, focusNodeId, updateUrlState]);
 
   const fieldOptions = useMemo(() => {
     const fields = selectedDataView?.fields ?? [];
@@ -257,14 +342,12 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
   const onPresetChange = useCallback((value: string) => {
     const preset = CONNECTION_FIELD_PRESETS[Number(value)];
     if (!preset) return;
-    setSrcField(preset.src);
-    setDstField(preset.dst);
-  }, []);
+    updateGraphInputs({ srcField: preset.src, dstField: preset.dst });
+  }, [updateGraphInputs]);
 
-  const handleAddFilter = useCallback((field: string, value: string, negate: boolean) => {
-    setFilters((prev) => [
-      ...prev,
-      {
+  const handleAddFilter = useCallback(
+    (field: string, value: string, negate: boolean) => {
+      const filter = {
         meta: {
           type: 'phrase',
           key: field,
@@ -274,9 +357,11 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
           params: { query: value },
         },
         query: { match_phrase: { [field]: value } },
-      } as Filter,
-    ]);
-  }, []);
+      } as Filter;
+      updateGraphInputs({ filters: [...filters, filter] });
+    },
+    [filters, updateGraphInputs]
+  );
 
   const handleInspect = useCallback(() => {
     setShowInspect(true);
@@ -316,29 +401,31 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
     maxGroups,
   ]);
 
-  const handleNodeSelect = useCallback((node: Node<ConnectionNodeData>) => {
-    setSelectedNodeId(node.id);
-  }, []);
+  const handleNodeSelect = useCallback(
+    (node: Node<ConnectionNodeData>) => setSelectedNodeId(node.id),
+    [setSelectedNodeId]
+  );
   const handleNodeClick = useCallback<NodeMouseHandler<Node<ConnectionNodeData>>>(
     (_event, node) => handleNodeSelect(node),
     [handleNodeSelect]
   );
-  const handleCloseFlyout = useCallback(() => setSelectedNodeId(null), []);
-  const handleBackgroundReset = useCallback(() => {
-    setSelectedNodeId(null);
-    setFocusNodeId(null);
-  }, []);
-  const toggleHide = useCallback((id: string) => {
-    setHiddenNodes((prev) => {
-      const next = new Set(prev);
+  const handleCloseFlyout = useCallback(() => setSelectedNodeId(null), [setSelectedNodeId]);
+  const handleBackgroundReset = useCallback(
+    () => updateUrlState({ selectedNodeId: null, focusNodeId: null }),
+    [updateUrlState]
+  );
+  const toggleHide = useCallback(
+    (id: string) => {
+      const next = new Set(hiddenNodes);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      return next;
-    });
-  }, []);
+      updateUrlState({ hiddenNodes: [...next].sort() });
+    },
+    [hiddenNodes, updateUrlState]
+  );
   const toggleFocus = useCallback(
-    (id: string) => setFocusNodeId((prev) => (prev === id ? null : id)),
-    []
+    (id: string) => setFocusNodeId(focusNodeId === id ? null : id),
+    [focusNodeId, setFocusNodeId]
   );
 
   // Focus → hide → cap, in that order: the operator's intent first, the safety
@@ -421,12 +508,20 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         : [],
     [layout]
   );
+  // A link that carries a viewport is opened where it was left, so the first fit is skipped.
+  const initialViewportRef = useRef<MapViewport | null>(viewport);
   const { width: mapWidth, height: mapHeight } = useFitOnLayout({
     boxes,
     dataIsCurrent: fetched?.dataKey === dataKey,
     fitKey,
+    skipInitialFit: initialViewportRef.current !== null,
   });
   const { setViewport } = useReactFlow();
+  const handleViewportChange = useCallback(
+    (next: MapViewport) => updateUrlState({ viewport: next }, { replace: true }),
+    [updateUrlState]
+  );
+  const { onMoveEnd } = useViewportUrlSync(viewport, handleViewportChange);
 
   useEffect(() => {
     if (!layout) return;
@@ -568,9 +663,9 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
         onQuerySubmit={({ query: q }) => {
           const committed = (q as Query) ?? query;
           setQuery(committed);
-          setSubmittedQuery(committed);
+          if (typeof committed.query === 'string') updateGraphInputs({ kql: committed.query });
         }}
-        onFiltersUpdated={setFilters}
+        onFiltersUpdated={(f) => updateGraphInputs({ filters: f })}
       />
 
       <EuiSpacer size="s" />
@@ -816,6 +911,8 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
               onNodesChange={handleNodesChange}
               onEdgesChange={onEdgesChange}
               onNodeClick={handleNodeClick}
+              defaultViewport={initialViewportRef.current ?? undefined}
+              onMoveEnd={onMoveEnd}
               onDoubleClick={(e) => {
                 // Double-click on empty canvas clears selection and focus.
                 if (e.target instanceof Element && e.target.classList.contains('react-flow__pane'))
@@ -935,7 +1032,7 @@ const ConnectionsViewInner: React.FC<Props> = ({ from, to, refreshKey }) => {
                           color="default"
                           iconType="cross"
                           iconSide="right"
-                          iconOnClick={() => setHiddenNodes(new Set())}
+                          iconOnClick={() => updateUrlState({ hiddenNodes: [] })}
                           iconOnClickAriaLabel="Show hidden nodes"
                         >
                           {hiddenNodes.size} hidden

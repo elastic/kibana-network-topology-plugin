@@ -15,13 +15,16 @@ import {
   EuiCallOut,
   EuiText,
 } from '@elastic/eui';
-import type { Filter, Query } from '@kbn/es-query';
+import type { Query } from '@kbn/es-query';
 import type { DataPublicPluginStart } from '@kbn/data-plugin/public';
 import type { UnifiedSearchPublicPluginStart } from '@kbn/unified-search-plugin/public';
 import { useKibana } from '@kbn/kibana-react-plugin/public';
 import type { CoreStart } from '@kbn/core/public';
 import { useApi } from '../hooks/use_api';
 import { useDataViewSelector } from '../hooks/use_data_view_selector';
+import { useQueryDraft } from '../hooks/use_query_draft';
+import { useUrlState } from '../hooks/use_url_state';
+import { sanitizeDevicesState } from '../utils/url_state';
 import type { NetworkDevice } from '../../common';
 import { STATUS_EUI_COLORS } from '../../common';
 
@@ -41,20 +44,28 @@ export const DeviceListView: React.FC<Props> = ({ site, from, to, refreshKey }) 
   const api = useApi();
   const { services } = useKibana<KibanaServices>();
   const SearchBar = services.unifiedSearch.ui.SearchBar;
-  const { selectedDataView, savedDataViews, onChangeDataView } = useDataViewSelector();
+  const [{ dataViewId, kql, filters, page, pageSize }, updateState] = useUrlState(
+    '_a',
+    sanitizeDevicesState
+  );
+  const { selectedDataView, savedDataViews, onChangeDataView, isResolving } = useDataViewSelector({
+    dataViewId,
+    onDataViewChange: useCallback(
+      (id: string, options?: { replace: boolean }) =>
+        updateState(options?.replace ? { dataViewId: id } : { dataViewId: id, page: 0 }, options),
+      [updateState]
+    ),
+  });
+  const { query, setQuery, submittedQuery } = useQueryDraft(kql);
 
   const [devices, setDevices] = useState<NetworkDevice[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(25);
-  // query drives the SearchBar display; submittedQuery drives the actual fetch
-  const [query, setQuery] = useState<Query>({ language: 'kuery', query: '' });
-  const [submittedQuery, setSubmittedQuery] = useState<Query>({ language: 'kuery', query: '' });
-  const [filters, setFilters] = useState<Filter[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const fetchData = useCallback(async () => {
+    // Wait for the data view so the first fetch is against the right index.
+    if (isResolving) return;
     setLoading(true);
     try {
       const kqlString = typeof submittedQuery.query === 'string' ? submittedQuery.query : '';
@@ -76,7 +87,7 @@ export const DeviceListView: React.FC<Props> = ({ site, from, to, refreshKey }) 
     } finally {
       setLoading(false);
     }
-  }, [api, site, page, pageSize, submittedQuery, filters, from, to, selectedDataView]);
+  }, [api, site, page, pageSize, submittedQuery, filters, from, to, selectedDataView, isResolving]);
 
   useEffect(() => {
     fetchData();
@@ -123,13 +134,11 @@ export const DeviceListView: React.FC<Props> = ({ site, from, to, refreshKey }) 
             onQuerySubmit={({ query: q }) => {
               const committed = (q as Query) ?? query;
               setQuery(committed);
-              setSubmittedQuery(committed);
-              setPage(0);
+              if (typeof committed.query === 'string') {
+                updateState({ kql: committed.query, page: 0 });
+              }
             }}
-            onFiltersUpdated={(f) => {
-              setFilters(f);
-              setPage(0);
-            }}
+            onFiltersUpdated={(f) => updateState({ filters: f, page: 0 })}
           />
         </EuiFlexItem>
       </EuiFlexGroup>
@@ -170,10 +179,7 @@ export const DeviceListView: React.FC<Props> = ({ site, from, to, refreshKey }) 
           pageSizeOptions: [25, 50, 100],
         }}
         onChange={({ page: p }: any) => {
-          if (p) {
-            setPage(p.index);
-            setPageSize(p.size);
-          }
+          if (p) updateState({ page: p.index, pageSize: p.size });
         }}
       />
     </div>
