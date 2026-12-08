@@ -72,7 +72,11 @@ const Cluster: React.FC<{ properties: Properties }> = ({ properties }) => {
         </EuiText>
       )}
       <EuiText size="xs" color="subdued">
-        <p>Zoom in to spread these devices out.</p>
+        <p>
+          {properties.locationSource === 'site'
+            ? "These devices share their site's location."
+            : 'These devices share one location.'}
+        </p>
       </EuiText>
     </>
   );
@@ -98,7 +102,7 @@ const Device: React.FC<{ properties: Properties }> = ({ properties }) => (
     </EuiText>
     {properties.approximate === 'yes' && (
       <EuiBadge color="hollow" data-test-subj="networkTopologyGeoApproximate">
-        {properties.displaced === 'yes' ? 'Approximate: offset from the site' : 'Approximate: site location'}
+        Approximate: site location
       </EuiBadge>
     )}
   </>

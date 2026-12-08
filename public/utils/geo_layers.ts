@@ -8,15 +8,7 @@
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson';
 import type { LayerDescriptor } from '@kbn/maps-plugin/common';
 import type { DeviceStatus, GeoDevice, GeoLink } from '../../common';
-import {
-  FAN_BANDS,
-  OVERVIEW_MAX_ZOOM,
-  groupByLocation,
-  offsetPosition,
-  ringOffsetsPx,
-  worstStatus,
-  type ZoomBand,
-} from './geo_fan_out';
+import { groupByLocation, worstStatus } from './geo_grouping';
 
 export type { GeoDevice, GeoLink };
 
@@ -30,11 +22,9 @@ export interface GeoLayers {
 
 /** Layer ids; the tooltip uses them to tell a cluster from a device from a link. */
 export const GEO_LAYER_IDS = {
-  linksOverview: 'network_topology_geo_links_overview',
   links: 'network_topology_geo_links',
   devices: 'network_topology_geo_devices',
   clusters: 'network_topology_geo_clusters',
-  leaders: 'network_topology_geo_leaders',
 } as const;
 
 /** Members listed in a cluster's tooltip; the rest are summarised as a count. */
@@ -103,20 +93,12 @@ const dynamicLabel = (field: string) => ({
   options: { field: { name: field, origin: 'source' } },
 });
 
-const LEADER_COLOR = '#98A2B3';
-
-interface ZoomRange {
-  minZoom?: number;
-  maxZoom?: number;
-}
-
 const geoJsonLayer = (
   id: string,
   label: string,
   features: Feature[],
   fieldNames: string[],
-  styleProperties: Record<string, unknown>,
-  zoom: ZoomRange = {}
+  styleProperties: Record<string, unknown>
 ): LayerDescriptor => {
   const featureCollection: FeatureCollection = { type: 'FeatureCollection', features };
   return {
@@ -125,7 +107,6 @@ const geoJsonLayer = (
     type: 'GEOJSON_VECTOR',
     visible: true,
     alpha: 1,
-    ...zoom,
     sourceDescriptor: {
       type: 'GEOJSON_FILE',
       __featureCollection: featureCollection,
@@ -145,12 +126,18 @@ type Position = readonly [number, number];
 const positionOf = ({ lon, lat }: GeoDevice): Position => [lon, lat];
 
 const DEVICE_FIELDS = ['id', 'label', 'type', 'status', 'site', 'locationSource', 'approximate'];
+const LINK_FIELDS = ['id', 'status', 'source', 'target', 'count'];
+const CLUSTER_FIELDS = [
+  'id',
+  'label',
+  'status',
+  'memberCount',
+  'countLabel',
+  'members',
+  'locationSource',
+];
 
-const deviceFeature = (
-  device: GeoDevice,
-  position: Position,
-  displaced: boolean
-): Feature<Point> => ({
+const deviceFeature = (device: GeoDevice): Feature<Point> => ({
   type: 'Feature',
   properties: {
     id: device.id,
@@ -161,285 +148,131 @@ const deviceFeature = (
     locationSource: device.locationSource,
     // Site-placed devices sit at their site's coordinate, not their own.
     approximate: device.locationSource === 'site' ? 'yes' : 'no',
-    displaced: displaced ? 'yes' : 'no',
   },
-  geometry: { type: 'Point', coordinates: [...position] },
-});
-
-const linkFeature = (
-  properties: Record<string, string | number>,
-  from: Position,
-  to: Position
-): Feature<LineString> => ({
-  type: 'Feature',
-  properties,
-  geometry: { type: 'LineString', coordinates: buildArc([...from], [...to]) },
-});
-
-const samePosition = (a: Position, b: Position): boolean => a[0] === b[0] && a[1] === b[1];
-
-const deviceStyle = (colors: StatusColors) => ({
-  fillColor: categoricalColor('status', colors),
-  lineColor: staticColor('#FFFFFF'),
-  iconSize: staticSize(12),
-  labelText: dynamicLabel('label'),
-});
-
-const linkStyle = (colors: StatusColors) => ({
-  lineColor: categoricalColor('status', colors),
-  lineWidth: staticSize(3),
+  geometry: { type: 'Point', coordinates: [...positionOf(device)] },
 });
 
 interface LocationGroup {
   key: string;
-  anchor: Position;
   members: GeoDevice[];
 }
+
+/** The site's name when every member is from one site; otherwise a device count. */
+const groupLabel = ({ members }: LocationGroup): string => {
+  const sites = new Set(members.map(({ site }) => site));
+  const [onlySite] = sites;
+  return sites.size === 1 && onlySite ? onlySite : `${members.length} devices`;
+};
+
+const endpointLabel = (group: LocationGroup): string =>
+  group.members.length > 1 ? groupLabel(group) : group.members[0].label;
 
 /**
  * Builds the layers for the Maps embeddable from placed devices and links.
  *
- * Devices that share a coordinate are grouped. Zoomed out, each group is a single cluster
- * marker; zoomed in, its site-placed members fan out around the shared point on rings, joined
- * to it by leader lines. Members with their own position (a device override or an SNMP report)
- * are real and never move. See geo_fan_out.ts for why this is banded by zoom.
+ * Devices sharing a coordinate (typically a whole site) are drawn as one cluster marker at
+ * every zoom: they are at the same point, so no amount of zooming would separate them, and
+ * the hover tooltip lists them. Links are merged per pair of locations, so a busy pair of
+ * sites draws one arc showing the worst status, and links inside a cluster are not drawn.
  */
 export const buildGeoLayers = (
   devices: readonly GeoDevice[],
   links: readonly GeoLink[],
   colors: StatusColors
 ): GeoLayers => {
-  const byId = new Map(devices.map((device) => [device.id, device]));
   const groups: LocationGroup[] = [...groupByLocation(devices).entries()].map(
-    ([key, members]) => ({ key, anchor: positionOf(members[0]), members })
+    ([key, members]) => ({ key, members })
   );
-  const singles = groups.filter(({ members }) => members.length === 1);
-  const shared = groups.filter(({ members }) => members.length > 1);
   const groupOf = new Map<string, LocationGroup>();
   for (const group of groups) for (const { id } of group.members) groupOf.set(id, group);
 
-  // Where each displaced device sits in each zoom band; absent means "at its real position".
-  const displacedIn: Array<Map<string, Position>> = FAN_BANDS.map(() => new Map());
-  for (const { anchor, members } of shared) {
-    const movable = members.filter(({ locationSource }) => locationSource === 'site');
-    const offsets = ringOffsetsPx(movable.length);
-    for (const band of FAN_BANDS) {
-      movable.forEach(({ id }, i) => {
-        displacedIn[band.index].set(
-          id,
-          offsetPosition({ lon: anchor[0], lat: anchor[1] }, offsets[i], band.referenceZoom)
-        );
-      });
-    }
-  }
-  const positionIn = (device: GeoDevice, band: ZoomBand): Position =>
-    displacedIn[band.index].get(device.id) ?? positionOf(device);
-
   let unplacedLinkCount = 0;
-  const placedLinks = links.flatMap((link) => {
-    const source = byId.get(link.source);
-    const target = byId.get(link.target);
-    if (!source || !target) {
-      unplacedLinkCount++;
-      return [];
-    }
-    return [{ link, source, target }];
-  });
-
-  const linkFields = ['id', 'status', 'source', 'target', 'count'];
-  const detailLinkFeatures = (band: ZoomBand): Feature[] =>
-    placedLinks.flatMap(({ link, source, target }) => {
-      const from = positionIn(source, band);
-      const to = positionIn(target, band);
-      if (samePosition(from, to)) return [];
-      return [
-        linkFeature(
-          { id: link.id, status: link.status, source: source.label, target: target.label, count: 1 },
-          from,
-          to
-        ),
-      ];
-    });
-
-  const layers: LayerDescriptor[] = [];
-
-  // Without shared coordinates nothing overlaps, so one set of layers serves every zoom.
-  if (shared.length === 0) {
-    layers.push(
-      geoJsonLayer(
-        GEO_LAYER_IDS.links,
-        'Links',
-        detailLinkFeatures(FAN_BANDS[0]),
-        linkFields,
-        linkStyle(colors)
-      ),
-      geoJsonLayer(
-        GEO_LAYER_IDS.devices,
-        'Devices',
-        singles.map(({ anchor, members }) => deviceFeature(members[0], anchor, false)),
-        DEVICE_FIELDS,
-        deviceStyle(colors)
-      )
-    );
-    return { layers, unplacedLinkCount };
-  }
-
-  // Zoomed out: links between clusters, merged per pair so a busy site pair draws one arc.
   const pairs = new Map<
     string,
     { from: LocationGroup; to: LocationGroup; statuses: GeoLink['status'][] }
   >();
-  for (const { link, source, target } of placedLinks) {
-    const from = groupOf.get(source.id);
-    const to = groupOf.get(target.id);
-    if (!from || !to || from === to) continue;
+  for (const link of links) {
+    const from = groupOf.get(link.source);
+    const to = groupOf.get(link.target);
+    if (!from || !to) {
+      unplacedLinkCount++;
+      continue;
+    }
+    if (from === to) continue;
     const key = [from.key, to.key].sort().join('|');
     const pair = pairs.get(key);
     if (pair) pair.statuses.push(link.status);
     else pairs.set(key, { from, to, statuses: [link.status] });
   }
-  const groupLabel = ({ members }: LocationGroup): string => {
-    const sites = new Set(members.map(({ site }) => site));
-    const [onlySite] = sites;
-    return sites.size === 1 && onlySite ? onlySite : `${members.length} devices`;
-  };
-  layers.push(
-    geoJsonLayer(
-      GEO_LAYER_IDS.linksOverview,
-      'Links',
-      [...pairs.entries()].map(([key, { from, to, statuses }]) =>
-        linkFeature(
-          {
-            id: key,
-            status: worstStatus(statuses),
-            source: from.members.length > 1 ? groupLabel(from) : from.members[0].label,
-            target: to.members.length > 1 ? groupLabel(to) : to.members[0].label,
-            count: statuses.length,
-          },
-          from.anchor,
-          to.anchor
-        )
-      ),
-      linkFields,
-      linkStyle(colors),
-      { maxZoom: OVERVIEW_MAX_ZOOM }
-    )
+
+  const linkFeatures = [...pairs.entries()].map(
+    ([key, { from, to, statuses }]): Feature<LineString> => ({
+      type: 'Feature',
+      properties: {
+        id: key,
+        status: worstStatus(statuses),
+        source: endpointLabel(from),
+        target: endpointLabel(to),
+        count: statuses.length,
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: buildArc([...positionOf(from.members[0])], [...positionOf(to.members[0])]),
+      },
+    })
   );
 
-  // Zoomed in: one set of layers per band, with offsets sized for that band.
-  for (const band of FAN_BANDS) {
-    const zoom = { minZoom: band.minZoom, maxZoom: band.maxZoom };
-    layers.push(
-      geoJsonLayer(
-        `${GEO_LAYER_IDS.links}_${band.index}`,
-        'Links',
-        detailLinkFeatures(band),
-        linkFields,
-        linkStyle(colors),
-        zoom
-      )
-    );
-  }
-  for (const band of FAN_BANDS) {
-    const leaderFeatures: Feature[] = shared.flatMap(({ anchor, members }) => {
-      const moved = members.filter(({ id }) => displacedIn[band.index].has(id));
-      if (moved.length === 0) return [];
-      return [
-        { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [...anchor] } },
-        ...moved.map(
-          (member): Feature => ({
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [[...anchor], [...positionIn(member, band)]],
-            },
-          })
-        ),
-      ];
-    });
-    layers.push(
-      geoJsonLayer(
-        `${GEO_LAYER_IDS.leaders}_${band.index}`,
-        'Fan-out lines',
-        leaderFeatures,
-        [],
-        {
-          lineColor: staticColor(LEADER_COLOR),
-          lineWidth: staticSize(1),
-          fillColor: staticColor(LEADER_COLOR),
-          iconSize: staticSize(4),
-        },
-        { minZoom: band.minZoom, maxZoom: band.maxZoom }
-      )
-    );
-  }
+  const singles = groups.filter(({ members }) => members.length === 1);
+  const shared = groups.filter(({ members }) => members.length > 1);
 
-  layers.push(
+  const clusterFeatures = shared.map((group): Feature<Point> => {
+    const members: ClusterMember[] = group.members
+      .slice(0, MAX_CLUSTER_MEMBERS)
+      .map(({ id, label, type, status }) => ({ id, label, type, status }));
+    const allFromSite = group.members.every(({ locationSource }) => locationSource === 'site');
+    return {
+      type: 'Feature',
+      properties: {
+        id: `cluster:${group.key}`,
+        label: groupLabel(group),
+        status: worstStatus(group.members.map(({ status }) => status)),
+        memberCount: group.members.length,
+        countLabel: String(group.members.length),
+        members: JSON.stringify(members),
+        locationSource: allFromSite ? 'site' : 'mixed',
+      },
+      geometry: { type: 'Point', coordinates: [...positionOf(group.members[0])] },
+    };
+  });
+
+  const layers: LayerDescriptor[] = [
+    geoJsonLayer(GEO_LAYER_IDS.links, 'Links', linkFeatures, LINK_FIELDS, {
+      lineColor: categoricalColor('status', colors),
+      lineWidth: staticSize(3),
+    }),
     geoJsonLayer(
       GEO_LAYER_IDS.devices,
       'Devices',
-      singles.map(({ anchor, members }) => deviceFeature(members[0], anchor, false)),
+      singles.map(({ members }) => deviceFeature(members[0])),
       DEVICE_FIELDS,
-      deviceStyle(colors)
-    )
-  );
-  for (const band of FAN_BANDS) {
-    layers.push(
-      geoJsonLayer(
-        `${GEO_LAYER_IDS.devices}_${band.index}`,
-        'Devices (fanned out)',
-        shared.flatMap(({ members }) =>
-          members.map((member) =>
-            deviceFeature(
-              member,
-              positionIn(member, band),
-              displacedIn[band.index].has(member.id)
-            )
-          )
-        ),
-        DEVICE_FIELDS,
-        deviceStyle(colors),
-        { minZoom: band.minZoom, maxZoom: band.maxZoom }
-      )
-    );
-  }
-
-  layers.push(
-    geoJsonLayer(
-      GEO_LAYER_IDS.clusters,
-      'Clusters',
-      shared.map((group): Feature<Point> => {
-        const members: ClusterMember[] = group.members
-          .slice(0, MAX_CLUSTER_MEMBERS)
-          .map(({ id, label, type, status }) => ({ id, label, type, status }));
-        return {
-          type: 'Feature',
-          properties: {
-            id: `cluster:${group.key}`,
-            label: groupLabel(group),
-            status: worstStatus(group.members.map(({ status }) => status)),
-            memberCount: group.members.length,
-            countLabel: String(group.members.length),
-            members: JSON.stringify(members),
-          },
-          geometry: { type: 'Point', coordinates: [...group.anchor] },
-        };
-      }),
-      ['id', 'label', 'status', 'memberCount', 'countLabel', 'members'],
       {
         fillColor: categoricalColor('status', colors),
         lineColor: staticColor('#FFFFFF'),
-        iconSize: staticSize(20),
-        labelText: dynamicLabel('countLabel'),
-        labelColor: staticColor('#FFFFFF'),
-        labelBorderColor: staticColor('#343741'),
-        labelBorderSize: { options: { size: 'MEDIUM' } },
-        labelSize: staticSize(14),
-      },
-      { maxZoom: OVERVIEW_MAX_ZOOM }
-    )
-  );
+        iconSize: staticSize(12),
+        labelText: dynamicLabel('label'),
+      }
+    ),
+    geoJsonLayer(GEO_LAYER_IDS.clusters, 'Clusters', clusterFeatures, CLUSTER_FIELDS, {
+      fillColor: categoricalColor('status', colors),
+      lineColor: staticColor('#FFFFFF'),
+      iconSize: staticSize(20),
+      labelText: dynamicLabel('countLabel'),
+      labelColor: staticColor('#FFFFFF'),
+      labelBorderColor: staticColor('#343741'),
+      labelBorderSize: { options: { size: 'MEDIUM' } },
+      labelSize: staticSize(14),
+    }),
+  ];
 
   return { layers, unplacedLinkCount };
 };

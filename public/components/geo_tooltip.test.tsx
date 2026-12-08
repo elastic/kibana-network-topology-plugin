@@ -45,6 +45,7 @@ describe('GeoTooltip', () => {
         label: 'HQ-DC1',
         memberCount: 30,
         members: members(30),
+        locationSource: 'mixed',
       }),
     ]);
     expect(screen.getByText('HQ-DC1')).toBeInTheDocument();
@@ -52,7 +53,19 @@ describe('GeoTooltip', () => {
     expect(screen.getByText('device-11')).toBeInTheDocument();
     expect(screen.queryByText('device-12')).not.toBeInTheDocument();
     expect(screen.getByText('and 18 more')).toBeInTheDocument();
-    expect(screen.getByText('Zoom in to spread these devices out.')).toBeInTheDocument();
+    expect(screen.getByText('These devices share one location.')).toBeInTheDocument();
+  });
+
+  it('says when a whole cluster is placed at its site', () => {
+    renderTooltip([
+      feature(GEO_LAYER_IDS.clusters, {
+        label: 'HQ-DC1',
+        memberCount: 2,
+        members: members(2),
+        locationSource: 'site',
+      }),
+    ]);
+    expect(screen.getByText("These devices share their site's location.")).toBeInTheDocument();
   });
 
   it('survives a malformed members payload', () => {
@@ -64,18 +77,17 @@ describe('GeoTooltip', () => {
 
   it('says where a device position came from and marks site positions approximate', () => {
     renderTooltip([
-      feature(`${GEO_LAYER_IDS.devices}_1`, {
+      feature(GEO_LAYER_IDS.devices, {
         label: 'hq-core-rtr-01',
         type: 'router',
         status: 'up',
         site: 'HQ-DC1',
         locationSource: 'site',
         approximate: 'yes',
-        displaced: 'yes',
       }),
     ]);
     expect(screen.getByText('Inherited from its site')).toBeInTheDocument();
-    expect(screen.getByText('Approximate: offset from the site')).toBeInTheDocument();
+    expect(screen.getByText('Approximate: site location')).toBeInTheDocument();
   });
 
   it('does not mark a reported position as approximate', () => {
@@ -86,7 +98,6 @@ describe('GeoTooltip', () => {
         status: 'up',
         locationSource: 'snmp',
         approximate: 'no',
-        displaced: 'no',
       }),
     ]);
     expect(screen.getByText('Reported by the device')).toBeInTheDocument();
@@ -95,7 +106,7 @@ describe('GeoTooltip', () => {
 
   it('describes a merged overview link', () => {
     renderTooltip([
-      feature(GEO_LAYER_IDS.linksOverview, {
+      feature(GEO_LAYER_IDS.links, {
         source: 'HQ-DC1',
         target: 'Branch-NYC',
         status: 'degraded',
@@ -105,8 +116,9 @@ describe('GeoTooltip', () => {
     expect(screen.getByText('3 links, showing the worst status')).toBeInTheDocument();
   });
 
-  it('ignores features with nothing to say, such as fan-out lines', () => {
-    renderTooltip([feature(`${GEO_LAYER_IDS.leaders}_0`, {})]);
+  it('ignores features from layers that are not ours, such as the basemap', () => {
+    renderTooltip([feature('some_basemap_layer', { name: 'Kansas' })]);
+    expect(screen.queryByText('Kansas')).not.toBeInTheDocument();
     expect(screen.queryByText(/more here/)).not.toBeInTheDocument();
   });
 
