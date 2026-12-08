@@ -240,6 +240,12 @@ Devices with no match are listed as *unplaced*, and links with an unplaced end a
 
 The hidden index `.network-topology-locations` is created with an explicit mapping (`kind`, `name`, `location` geo_point, `updated_at`) the first time someone saves a location. It is created as the saving user, because Kibana's internal user cannot create arbitrary indices on a secured cluster. Access uses ordinary Elasticsearch index privileges on that index (name it explicitly in the role, since dot-prefixed indices are hidden): `read` to see stored locations, and `create_index` plus `write` to save them. Without `read`, the map still shows device-reported positions. A missing index is treated as an empty store.
 
+### Managing locations in the UI
+
+The **Management** tab's **Locations** section lists stored locations alongside the sites seen in the data, so a site with devices but no coordinates appears as *Not mapped* and can be filled in with **Set location**. From there you can add or edit a site or a device override, remove one, and import or export CSV. A "latitude, longitude" pair pasted into either coordinate box fills both.
+
+CSV import takes one location per row, either `name,lat,lon` (a site) or `kind,name,lat,lon` where `kind` is `site` or `device`. A header row is optional and its columns may be in any order (`kind`, `name`/`site`/`device`, `lat`/`latitude`, `lon`/`lng`/`longitude`). Comma- or tab-separated text works, so a spreadsheet paste is fine. Rows that fail validation are skipped and listed with their line numbers, a repeated kind and name uses the last row, and the preview says how many existing entries would be replaced. Export writes the same format; names a spreadsheet could run as formulas are prefixed with an apostrophe, which import removes.
+
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /api/network_topology/geo` | Placed devices, links and the unplaced list |

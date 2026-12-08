@@ -7,10 +7,12 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  EuiButton,
   EuiCallOut,
   EuiEmptyPrompt,
   EuiFlexGroup,
   EuiFlexItem,
+  EuiLink,
   EuiLoadingSpinner,
   EuiSpacer,
   EuiText,
@@ -29,6 +31,7 @@ interface Props {
   from: string;
   to: string;
   refreshKey: number;
+  onManageLocations: () => void;
 }
 
 interface GeoViewServices {
@@ -41,7 +44,7 @@ const getTooltipRenderer = () => renderGeoTooltip;
 const MAX_UNPLACED_NAMES = 8;
 const UNPLACED_NOTICE_ID = 'geo-unplaced';
 
-export const GeoView: React.FC<Props> = ({ site, from, to, refreshKey }) => {
+export const GeoView: React.FC<Props> = ({ site, from, to, refreshKey, onManageLocations }) => {
   const { euiTheme } = useEuiTheme();
   const { maps } = useKibana<GeoViewServices>().services;
   const api = useApi();
@@ -125,7 +128,11 @@ export const GeoView: React.FC<Props> = ({ site, from, to, refreshKey }) => {
               {unplaced.length > MAX_UNPLACED_NAMES &&
                 ` and ${unplaced.length - MAX_UNPLACED_NAMES} more`}
               . {unplacedLinkCount} link(s) are hidden as a result. Report a position in{' '}
-              <code>host.geo.location</code>, or store site coordinates through the locations API.
+              <code>host.geo.location</code>, or{' '}
+              <EuiLink onClick={onManageLocations} data-test-subj="networkTopologyGeoManage">
+                set site and device locations
+              </EuiLink>
+              .
             </p>
           </EuiCallOut>
           <EuiSpacer size="m" />
@@ -151,6 +158,11 @@ export const GeoView: React.FC<Props> = ({ site, from, to, refreshKey }) => {
               Place devices by reporting <code>host.geo.location</code> from SNMP data, or by
               storing coordinates for a site or device.
             </p>
+          }
+          actions={
+            <EuiButton fill onClick={onManageLocations} data-test-subj="networkTopologyGeoManage">
+              Set locations
+            </EuiButton>
           }
         />
       ) : (

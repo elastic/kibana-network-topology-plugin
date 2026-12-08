@@ -13,13 +13,14 @@ import { CONNECTIONS_DEFAULTS } from '../../common/constants';
  * every `sanitize*` below accepts `unknown` and always returns a complete, valid value.
  */
 
-export type ViewMode = 'overview' | 'topology' | 'geo' | 'connections' | 'devices' | 'setup';
+export type ViewMode = 'overview' | 'topology' | 'geo' | 'connections' | 'devices' | 'management' | 'setup';
 export const VIEW_MODES: readonly ViewMode[] = [
   'overview',
   'topology',
   'geo',
   'connections',
   'devices',
+  'management',
   'setup',
 ] as const;
 
@@ -112,6 +113,18 @@ export const sanitizeAppState = (raw: unknown): AppUrlState => {
     site: asOptionalString(site),
     cidr: asOptionalString(cidr),
   };
+};
+
+export type ManagementSection = 'locations';
+export const MANAGEMENT_SECTIONS: readonly ManagementSection[] = ['locations'] as const;
+
+export interface ManagementUrlState {
+  section: ManagementSection;
+}
+
+export const sanitizeManagementState = (raw: unknown): ManagementUrlState => {
+  const { section } = asRecord(raw);
+  return { section: MANAGEMENT_SECTIONS.find((s) => s === section) ?? 'locations' };
 };
 
 export interface TopologyUrlState {
