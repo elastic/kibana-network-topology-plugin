@@ -12,6 +12,7 @@ import { registerSegmentsRoutes } from './segments';
 import { registerDevicesRoutes } from './devices';
 import { registerSetupRoutes } from './setup';
 import { registerConnectionsRoutes } from './connections';
+import { registerGeoRoutes } from './geo';
 
 export function registerRoutes(router: IRouter, logger: Logger) {
   registerTopologyRoutes(router, logger);
@@ -20,4 +21,5 @@ export function registerRoutes(router: IRouter, logger: Logger) {
   registerDevicesRoutes(router, logger);
   registerSetupRoutes(router, logger);
   registerConnectionsRoutes(router, logger);
+  registerGeoRoutes(router, logger);
 }

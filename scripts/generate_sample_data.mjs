@@ -262,7 +262,65 @@ const SITES = [
       [3, 5],
     ],
   },
+  // A site with no stored coordinates, to exercise the Geographic Map's "unplaced" path:
+  // only fld-ap-01 reports its own position (DEVICE_GEO), so fld-rtr-01 and fld-sw-01
+  // have no location anywhere and must not be drawn.
+  {
+    name: 'Field-Unmapped',
+    building: 'Trailer-1',
+    subnet: '10.30',
+    devices: [
+      {
+        name: 'fld-rtr-01',
+        type: 'router',
+        role: 'core',
+        vendor: 'Cisco',
+        descr: 'Cisco IOS Software, ISR 4331 Router',
+      },
+      {
+        name: 'fld-sw-01',
+        type: 'switch',
+        role: 'access',
+        vendor: 'Cisco',
+        descr: 'Cisco IOS Software, Catalyst 9200 Switch',
+      },
+      {
+        name: 'fld-ap-01',
+        type: 'ap',
+        role: 'access',
+        vendor: 'Aruba',
+        descr: 'HPE Aruba AP-505 Access Point',
+      },
+    ],
+    links: [
+      [0, 1],
+      [1, 2],
+    ],
+  },
 ];
+
+// ── Geographic Map fixtures ────────────────────────────────────────────────
+// The expected outcome of each is asserted by scripts/smoke_test_geo.mjs.
+//
+// Stored in the plugin's locations index. Field-Unmapped is deliberately absent.
+const LOCATIONS_INDEX = '.network-topology-locations';
+const STORED_LOCATIONS = [
+  { kind: 'site', name: 'HQ-DC1', lat: 39.0438, lon: -77.4874 },
+  { kind: 'site', name: 'Branch-NYC', lat: 40.7128, lon: -74.006 },
+  { kind: 'site', name: 'Branch-CHI', lat: 41.8781, lon: -87.6298 },
+  // Beats the (stale) position hq-fw-01 reports below.
+  { kind: 'device', name: 'hq-fw-01', lat: 39.047, lon: -77.492 },
+];
+// Hardcoded into the documents as host.geo.location. The value formats differ on purpose:
+// Elasticsearch accepts all of them for a geo_point and the plugin must read each one.
+const DEVICE_GEO = new Map([
+  ['hq-ap-01', { lat: 39.0481, lon: -77.4728 }],
+  ['hq-ap-02', '39.0412,-77.4801'],
+  ['nyc-rtr-01', [-73.9855, 40.758]], // [lon, lat]
+  ['chi-ap-01', 'POINT (-87.6233 41.8827)'],
+  ['fld-ap-01', { lat: 35.0844, lon: -106.6504 }],
+  ['hq-fw-01', { lat: 37.54, lon: -77.43 }], // stale; the stored override must win
+]);
 
 const rMac = () => {
   const h = () =>
@@ -405,8 +463,61 @@ async function bulk(docs) {
   return j;
 }
 
+const esFetch = (path, method, body) =>
+  fetch(`${ES}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Basic ${AUTH}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+// The index template maps host.geo.location, but an existing data stream keeps its old
+// mapping until it rolls over. Adding the field here makes re-running against a live
+// cluster work without a rollover.
+async function ensureGeoMapping() {
+  const r = await esFetch(`/${IDX}/_mapping`, 'PUT', {
+    properties: { host: { properties: { geo: { properties: { location: { type: 'geo_point' } } } } } },
+  });
+  if (!r.ok && r.status !== 404) console.warn(`  ! could not map host.geo.location: ${r.status}`);
+}
+
+// Seeds the plugin's locations index. The mapping must match locations_store.ts; if the
+// index already exists (the plugin creates it on first save) it is left alone.
+async function seedLocations() {
+  const exists = await esFetch(`/${LOCATIONS_INDEX}`, 'HEAD');
+  if (exists.status === 404) {
+    const created = await esFetch(`/${LOCATIONS_INDEX}`, 'PUT', {
+      settings: { hidden: true, number_of_shards: 1, auto_expand_replicas: '0-1' },
+      mappings: {
+        dynamic: 'strict',
+        properties: {
+          kind: { type: 'keyword' },
+          name: { type: 'keyword' },
+          location: { type: 'geo_point' },
+          updated_at: { type: 'date' },
+        },
+      },
+    });
+    if (!created.ok) throw new Error(`Creating ${LOCATIONS_INDEX} failed: ${created.status}`);
+  }
+  const updatedAt = new Date().toISOString();
+  const lines = STORED_LOCATIONS.flatMap(({ kind, name, lat, lon }) => [
+    { index: { _index: LOCATIONS_INDEX, _id: `${kind}:${name}` } },
+    { kind, name, location: { lat, lon }, updated_at: updatedAt },
+  ]);
+  const r = await fetch(`${ES}/_bulk?refresh=wait_for`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-ndjson', Authorization: `Basic ${AUTH}` },
+    body: lines.map((l) => JSON.stringify(l)).join('\n') + '\n',
+  });
+  const j = await r.json();
+  if (j.errors) throw new Error(`Seeding locations failed: ${JSON.stringify(j.items[0])}`);
+  console.log(`  seeded ${STORED_LOCATIONS.length} entries in ${LOCATIONS_INDEX}`);
+}
+
 async function main() {
   console.log(`=== Generating sample data: ${devs.length} devices → ${ES}/${IDX} ===`);
+  await ensureGeoMapping();
+  await seedLocations();
   const now = new Date();
   const docs = [];
   for (let t = 0; t < 5; t++) {
@@ -481,6 +592,7 @@ async function main() {
   const WAN = [
     [0, 0, 1, 0],
     [0, 1, 2, 0],
+    [0, 0, 3, 0],
   ];
   for (const [si, sdi, ti, tdi] of WAN) {
     const sd = SITES[si].devices[sdi];
@@ -530,6 +642,11 @@ async function main() {
   }
 
   const all = [...docs, ...arp, ...mac, ...bgp, ...ospf];
+  // Every document a device emits carries the position it reports, as a real poller would.
+  for (const doc of all) {
+    const geo = DEVICE_GEO.get(doc.host?.name);
+    if (geo) doc.host.geo = { location: geo };
+  }
   console.log(`Total docs: ${all.length} (${bgp.length} BGP, ${ospf.length} OSPF)`);
   for (let i = 0; i < all.length; i += 500) {
     await bulk(all.slice(i, i + 500));

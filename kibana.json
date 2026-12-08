@@ -12,6 +12,6 @@
     "navigation",
     "unifiedSearch"
   ],
-  "optionalPlugins": [],
+  "optionalPlugins": ["maps"],
   "requiredBundles": ["kibanaReact"]
 }

@@ -23,7 +23,8 @@
             "name": { "type": "keyword" },
             "ip":   { "type": "ip" },
             "mac":  { "type": "keyword" },
-            "type": { "type": "keyword" }
+            "type": { "type": "keyword" },
+            "geo":  { "properties": { "location": { "type": "geo_point" } } }
           }
         },
 

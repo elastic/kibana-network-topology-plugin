@@ -24,6 +24,8 @@ import {
 import { SiteOverview } from './site_overview';
 import { SegmentOverview } from './segment_overview';
 import { TopologyView } from './topology_view';
+import { GeoView } from './geo_view';
+import { ManagementView } from './management_view';
 import { ConnectionsView } from './connections_view';
 import { DeviceListView } from './device_list';
 import { SetupGuide } from './setup_guide';
@@ -38,8 +40,10 @@ import {
 const TAB_LABELS: Record<ViewMode, string> = {
   overview: 'Overview',
   topology: 'Topology Map',
+  geo: 'Geographic Map',
   connections: 'Connections',
   devices: 'Devices',
+  management: 'Management',
   setup: 'Setup',
 };
 
@@ -195,11 +199,23 @@ export const NetworkTopologyApp: React.FC = () => {
             refreshKey={refreshKey}
           />
         )}
+        {viewMode === 'geo' && (
+          <GeoView
+            site={scope.site}
+            from={start}
+            to={end}
+            refreshKey={refreshKey}
+            onManageLocations={() => handleTabChange('management')}
+          />
+        )}
         {viewMode === 'connections' && (
           <ConnectionsView from={start} to={end} refreshKey={refreshKey} />
         )}
         {viewMode === 'devices' && (
           <DeviceListView site={scope.site} from={start} to={end} refreshKey={refreshKey} />
+        )}
+        {viewMode === 'management' && (
+          <ManagementView from={start} to={end} refreshKey={refreshKey} />
         )}
         {viewMode === 'setup' && <SetupGuide />}
       </EuiPageBody>

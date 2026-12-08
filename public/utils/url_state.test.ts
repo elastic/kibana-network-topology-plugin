@@ -13,6 +13,7 @@ import {
   sanitizeDevicesState,
   sanitizeGlobalState,
   sanitizeTopologyState,
+  sanitizeManagementState,
 } from './url_state';
 
 describe('url_state sanitizers', () => {
@@ -51,6 +52,13 @@ describe('url_state sanitizers', () => {
       site: 'HQ',
     });
     expect(sanitizeAppState({ tab: 'nope' }).tab).toBe('overview');
+  });
+
+  it('accepts the management tab and only known management sections', () => {
+    expect(sanitizeAppState({ tab: 'management' }).tab).toBe('management');
+    expect(sanitizeManagementState({ section: 'locations' }).section).toBe('locations');
+    expect(sanitizeManagementState({ section: 'nope' }).section).toBe('locations');
+    expect(sanitizeManagementState(undefined).section).toBe('locations');
   });
 
   it('rejects malformed viewports', () => {

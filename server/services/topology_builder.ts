@@ -16,7 +16,7 @@ import type {
   DeviceStatus,
   NetworkRole,
 } from '../../common';
-import { DEVICE_DOWN_THRESHOLD_MS } from '../../common';
+import { DEVICE_DOWN_THRESHOLD_MS, parseGeoPoint } from '../../common';
 
 /** Returns true if the dotted-decimal ip falls within the cidr block. */
 function ipInCidr(ip: string, cidr: string): boolean {
@@ -108,6 +108,7 @@ export async function buildTopologyFromArpMac(
                 'host.ip',
                 'host.mac',
                 'host.type',
+                'host.geo.location',
                 'observer.vendor',
                 'network.site',
                 'network.building',
@@ -164,6 +165,7 @@ export async function buildTopologyFromArpMac(
       status,
       site: src.network?.site,
       role: nodeRole,
+      location: parseGeoPoint(src.host?.geo?.location),
     });
   }
 

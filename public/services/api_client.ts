@@ -16,6 +16,9 @@ import type {
   SetupHealthResponse,
   ConnectionsGraph,
   ConnectionsRequest,
+  GeoResponse,
+  LocationEntry,
+  LocationsResponse,
 } from '../../common';
 
 export class ApiClient {
@@ -89,5 +92,27 @@ export class ApiClient {
 
   async checkSetupHealth(): Promise<SetupHealthResponse> {
     return this.http.get(API_ROUTES.SETUP_HEALTH);
+  }
+
+  async fetchGeo(params: {
+    site?: string;
+    from?: string;
+    to?: string;
+    index?: string;
+  }): Promise<GeoResponse> {
+    return this.http.get(API_ROUTES.GEO, { query: { from: 'now-30m', to: 'now', ...params } });
+  }
+
+  async fetchLocations(): Promise<LocationsResponse> {
+    return this.http.get(API_ROUTES.GEO_LOCATIONS);
+  }
+
+  /** Upserts site and device locations by (kind, name); also used for bulk loads. */
+  async saveLocations(entries: LocationEntry[]): Promise<{ updated: number }> {
+    return this.http.put(API_ROUTES.GEO_LOCATIONS, { body: JSON.stringify({ entries }) });
+  }
+
+  async deleteLocation(kind: LocationEntry['kind'], name: string): Promise<void> {
+    await this.http.delete(API_ROUTES.GEO_LOCATIONS, { query: { kind, name } });
   }
 }
